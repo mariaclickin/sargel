@@ -30,6 +30,7 @@ const DEFAULTS = {
   trackerEnabled: true, // the pink "tracker" handle
   journalEnabled: true, // the blue "journal" handle
   autoLockMinutes: 15, // 0 = never
+  noPassword: false, // this computer opens the personal sargel by itself (password kept in the OS vault, see unlock.bin)
   launchAtLogin: true,
   theme: 'system', // 'system' | 'light' | 'dark'
 };

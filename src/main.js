@@ -1,7 +1,7 @@
 'use strict';
 const {
   app, BrowserWindow, ipcMain, screen, globalShortcut, Tray, Menu,
-  clipboard, shell, dialog, nativeImage, nativeTheme, powerMonitor,
+  clipboard, shell, dialog, nativeImage, nativeTheme, powerMonitor, safeStorage,
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -647,6 +647,7 @@ function publicState() {
     blockHotkeyLabel: prettyHotkey(cfg.get('blockHotkey')),
     vaults: { personal: info('personal'), team: info('team') },
     rememberTeam: !!(p && p.unlocked && p.data.settings.teamPassword),
+    security: { noPassword: noPasswordOn(), canRemember: canRemember() },
     data,
     ui: {
       expanded: state.expanded, pinned: state.pinned,
@@ -670,6 +671,41 @@ function broadcast() {
 function notify(message, kind = 'ok') {
   if (sidebar && !sidebar.isDestroyed()) sidebar.webContents.send('toast', { message, kind });
 }
+
+// ───────────────────────── open without a password (this computer only) ─────────────────────────
+// The password is kept only on this computer, encrypted by the operating system (Windows DPAPI / macOS Keychain).
+// The .sargel file itself stays encrypted, and every other computer still asks for the password.
+const rememberFile = () => path.join(app.getPath('userData'), 'unlock.bin');
+function canRemember() { try { return safeStorage.isEncryptionAvailable(); } catch { return false; } }
+const noPasswordOn = () => !!cfg.get('noPassword');
+function rememberPassword(pw) {
+  if (!canRemember()) throw new VaultError('NO_SAFE_STORAGE');
+  const blob = safeStorage.encryptString(JSON.stringify({ file: cfg.get('personalPath'), pw: String(pw) }));
+  fs.writeFileSync(rememberFile(), blob);
+}
+function forgetPassword() { try { fs.unlinkSync(rememberFile()); } catch { /* not there */ } }
+function rememberedPassword() {
+  try {
+    const o = JSON.parse(safeStorage.decryptString(fs.readFileSync(rememberFile())));
+    return o.file === cfg.get('personalPath') ? o.pw : null;
+  } catch { return null; }
+}
+/** at start: open the personal sargel by itself when this computer is set to open without a password */
+async function autoUnlock() {
+  if (!noPasswordOn() || !cfg.get('personalPath') || (vaults.personal && vaults.personal.unlocked)) return;
+  const pw = rememberedPassword();
+  if (!pw) return;
+  try {
+    await unlockPersonal(pw);
+  } catch (err) {
+    if (err && err.code === 'WRONG_PASSWORD') {
+      forgetPassword(); // changed on another computer — typing it once makes this computer remember the new one
+      notify('הסיסמה שונתה במחשב אחר — צריך להקליד אותה פעם אחת, ומאז הסרגל ייפתח שוב לבד', 'warn');
+    }
+  }
+}
+/** locks that happen by themselves (idle, screen lock, sleep) — skipped on a computer that opens without a password */
+function autoLock() { if (!noPasswordOn()) lockAll(); }
 
 function lockAll() {
   for (const name of ['personal', 'team']) if (vaults[name]) vaults[name].lock();
@@ -1993,7 +2029,10 @@ function registerIpc() {
     if (which === 'team') requireVault('personal');
     await openVault(which, file, password, !!remember);
   });
-  handle('vault:unlock', async ({ password }) => unlockPersonal(password));
+  handle('vault:unlock', async ({ password }) => {
+    await unlockPersonal(password);
+    if (noPasswordOn()) { try { rememberPassword(password); } catch { /* keeps asking */ } }
+  });
   handle('vault:unlockTeam', async ({ password, remember }) => {
     requireVault('personal');
     const file = cfg.get('teamPath');
@@ -2001,6 +2040,18 @@ function registerIpc() {
     await openVault('team', file, password, !!remember);
   });
   handle('vault:lock', () => lockAll());
+  handle('security:noPassword', async ({ on, password }) => {
+    if (on) {
+      const v = requireVault('personal');
+      if (!v.checkPassword(password)) throw new VaultError('WRONG_PASSWORD');
+      rememberPassword(password);
+      cfg.set({ noPassword: true });
+    } else {
+      forgetPassword();
+      cfg.set({ noPassword: false });
+    }
+    broadcast();
+  });
   handle('vault:disconnect', async ({ which }) => {
     if (which !== 'personal' && which !== 'team') throw new VaultError('BAD_INPUT');
     const v = vaults[which];
@@ -2009,7 +2060,8 @@ function registerIpc() {
     vaults[which] = null;
     if (which === 'personal') {
       if (vaults.team) { vaults.team.lock(); unwatch(vaults.team.filePath); vaults.team = null; }
-      cfg.set({ personalPath: null, teamPath: null });
+      cfg.set({ personalPath: null, teamPath: null, noPassword: false });
+      forgetPassword();
     } else {
       cfg.set({ teamPath: null });
     }
@@ -2021,6 +2073,7 @@ function registerIpc() {
     checkNewPassword(next);
     await (saveChain = saveChain.then(() => v.changePassword(next)));
     if (which === 'team' && vaults.personal?.data?.settings?.teamPassword) await setRememberedTeamPassword(next);
+    if (which === 'personal' && noPasswordOn()) { try { rememberPassword(next); } catch { /* asks next time */ } }
     broadcast();
   });
   handle('vault:backup', async ({ which }, e) => {
@@ -2162,7 +2215,7 @@ function autoLockCheck() {
   const mins = Number(cfg.get('autoLockMinutes')) || 0;
   if (!mins) return;
   const anyOpen = ['personal', 'team'].some((n) => vaults[n] && vaults[n].unlocked);
-  if (anyOpen && powerMonitor.getSystemIdleTime() >= mins * 60) lockAll();
+  if (anyOpen && !noPasswordOn() && powerMonitor.getSystemIdleTime() >= mins * 60) lockAll();
 }
 
 function checkUpdates() {
@@ -2205,21 +2258,22 @@ async function boot() {
   setInterval(() => activity.save(), 5 * 60 * 1000);
   setInterval(syncActivityToVault, 10 * 60 * 1000);
   activityTick();
-  powerMonitor.on('lock-screen', () => { screenLocked = true; activityTick(); lockAll(); });
+  powerMonitor.on('lock-screen', () => { screenLocked = true; activityTick(); autoLock(); });
   powerMonitor.on('unlock-screen', () => { screenLocked = false; });
-  powerMonitor.on('suspend', () => { activityTick(); activity.save(); pauseBlockNow(); lockAll(); });
+  powerMonitor.on('suspend', () => { activityTick(); activity.save(); pauseBlockNow(); autoLock(); });
   screen.on('display-metrics-changed', reposition);
   screen.on('display-added', reposition);
   screen.on('display-removed', reposition);
 
   checkUpdates();
+  autoUnlock();
 
   if (process.env.SARGEL_SHOTS) {
     // development only: scripted screenshots of every screen
     require('./devshots')({
       app, state, tstate, jstate, tracker: () => tracker, journal: () => journalWin, vaults, setExpanded, trk: { startBlock, toggleSub, addSub, blockToggleWithToast, saveLauncher, runLauncher }, createVault, openVault, unlockPersonal, lockAll, showSearch, showKeys, broadcast,
       sidebar: () => sidebar, search: () => searchWin, keys: () => keysWin,
-      quick: () => quickWin, toastWin: () => toastWin, showQuick, showToast, activity: () => activity, activitySummary, cfg: () => cfg, celebrate, confettiWin: () => confettiWin,
+      quick: () => quickWin, toastWin: () => toastWin, showQuick, showToast, activity: () => activity, activitySummary, cfg: () => cfg, celebrate, confettiWin: () => confettiWin, autoUnlock, rememberedPassword, autoLock,
     });
   }
 }

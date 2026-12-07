@@ -1037,7 +1037,7 @@ async function onPanelClick(e) {
     case 'note-open': openNoteEditor(S.data.notes.find((n) => n.id === a.dataset.nid)); break;
     case 'note-check': e.stopPropagation(); toggleNoteCheck(a.closest('.note').dataset.nid, a.dataset.cid); break;
     case 'water': await api.call('activity:water', { delta: Number(a.dataset.d) }); renderDay(); break;
-    case 'place': { const wp = S.config.workPlace === 'home' ? 'office' : 'home'; await api.call('config:set', { patch: { workPlace: wp } }); S.config.workPlace = wp; renderDay(); renderWorkday(); break; }
+    case 'place': { const wp = S.config.workPlace === 'home' ? 'office' : 'home'; await api.call('config:set', { patch: { workPlace: wp } }); S.config.workPlace = wp; renderDay(); renderWorkday(); if (wp === 'home') suggestNoPassword(); break; }
     case 'cfilter': colorFilter = a.dataset.c === colorFilter ? null : (a.dataset.c || null); renderList(); break;
     case 'launch': runLaunch(a.dataset.lid, a.querySelector('.ltile')); break;
     case 'add-launch': openLauncherEditor(null); break;
@@ -1640,6 +1640,53 @@ function openChangePassword(which) {
   });
 }
 
+/* open without a password on this computer — confirmed once with the current password */
+function setNoPassword(on, done) {
+  if (!on) {
+    api.call('security:noPassword', { on: false }).then((r) => { if (r.ok) { S.security = { ...S.security, noPassword: false }; toast('הסרגל יבקש שוב סיסמה במחשב הזה'); } if (done) done(); });
+    return;
+  }
+  showModal(`
+    <h3>${icon('unlock')} פתיחה בלי סיסמה במחשב הזה</h3>
+    <p class="muted small" style="margin:-6px 0 10px">כדי לאשר, מקלידים פעם אחת את הסיסמה הנוכחית. היא תישמר מוצפנת בכספת של המחשב הזה בלבד (${S.platform === 'darwin' ? 'Keychain' : 'Windows'}).</p>
+    <label class="lbl">הסיסמה הנוכחית<input type="password" class="np-pw" autocomplete="current-password"></label>
+    <div class="err m-err"></div>
+    <div class="m-actions"><span class="spacer"></span><button class="ghost m-cancel">ביטול</button><button class="primary m-ok">אישור</button></div>`, (m) => {
+    $('.m-cancel', m).onclick = () => { closeModal(); if (done) done(); };
+    const ok = async () => {
+      const r = await api.call('security:noPassword', { on: true, password: $('.np-pw', m).value });
+      if (!r.ok) { $('.m-err', m).textContent = errText(r); shake(m); $('.np-pw', m).select(); return; }
+      S.security = { ...S.security, noPassword: true };
+      closeModal();
+      toast('מעכשיו הסרגל ייפתח לבד במחשב הזה');
+      if (done) done();
+    };
+    $('.m-ok', m).onclick = ok;
+    $('.np-pw', m).addEventListener('keydown', (e) => { if (e.key === 'Enter') ok(); });
+  });
+}
+
+/* switched this computer to home — offer (not force) to open it without a password */
+function suggestNoPassword() {
+  const sec = S.security || {};
+  if (sec.noPassword || !sec.canRemember) return;
+  showModal(`
+    <h3>${icon('home')} המחשב עבר למצב בית</h3>
+    <p class="muted" style="margin:-6px 0 12px">רוצה שבמחשב הזה הסרגל ייפתח בלי סיסמה?</p>
+    <div class="m-actions"><span class="spacer"></span><button class="ghost m-no">לא, תודה</button><button class="primary m-yes">כן, בלי סיסמה</button></div>`, (m) => {
+    $('.m-no', m).onclick = closeModal;
+    $('.m-yes', m).onclick = () => setNoPassword(true);
+  });
+}
+
+function reopenSettings() {
+  const top = $('.modal', document)?.scrollTop || 0;
+  closeModal();
+  openSettings();
+  const md = $('.modal', document);
+  if (md) md.scrollTop = top;
+}
+
 /* settings */
 function accelFromEvent(e) {
   const mac = S.platform === 'darwin';
@@ -1667,6 +1714,7 @@ const TIME_OPTS = Array.from({ length: 38 }, (_, i) => clock(300 + i * 30)).map(
 function openSettings() {
   const c = S.config;
   const homePc = c.workPlace === 'home';
+  const sec = S.security || {};
   const p = S.vaults.personal;
   const t = S.vaults.team;
   const lockOpts = [[5, '5 דקות'], [10, '10 דקות'], [15, '15 דקות'], [30, 'חצי שעה'], [60, 'שעה'], [240, '4 שעות'], [0, 'אף פעם']];
@@ -1736,9 +1784,13 @@ function openSettings() {
 
     <div class="sec">
       <h4>${icon('lock')} אבטחה</h4>
+      ${sec.canRemember || sec.noPassword ? `<label class="hrow"><span>פתיחה בלי סיסמה במחשב הזה<small>${sec.noPassword ? 'הסרגל נפתח לבד כשהמחשב נדלק' : 'הסרגל ייפתח לבד כשהמחשב נדלק'}</small></span><input type="checkbox" class="tg s-nopw" ${sec.noPassword ? 'checked' : ''}></label>` : ''}
+      ${sec.noPassword ? `
+      <div class="set-row"><span class="muted">נעילה אוטומטית</span><span class="muted small">כבויה במחשב הזה</span></div>
+      <p class="warn small">${icon('warn')}<span>מי שיושב מול המחשב הזה כשהוא פתוח רואה את כל הסרגל, כולל סיסמאות ששמרת בו. ההגנה היא הסיסמה של המחשב עצמו. הקובץ בדרייב נשאר מוצפן.</span></p>` : `
       <div class="set-row"><span>נעילה אוטומטית אחרי חוסר שימוש במחשב</span>
         <select class="s-lock">${lockOpts.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></div>
-      <p class="muted small">הסרגל ננעל גם כשהמחשב ננעל או נכנס למצב שינה.</p>
+      <p class="muted small">הסרגל ננעל גם כשהמחשב ננעל או נכנס למצב שינה.</p>`}
     </div>
 
     <div class="sec">
@@ -1789,7 +1841,9 @@ function openSettings() {
     const w = $('.s-width', m);
     w.value = c.width;
     w.onchange = () => set({ width: Number(w.value) });
-    const lk = $('.s-lock', m);
+    const nopw = $('.s-nopw', m);
+    if (nopw) nopw.onchange = () => { const want = nopw.checked; nopw.checked = !want; setNoPassword(want, () => reopenSettings()); };
+    const lk = $('.s-lock', m) || { set value(_v) { /* hidden on a computer that opens without a password */ } };
     lk.value = String(c.autoLockMinutes);
     lk.onchange = () => set({ autoLockMinutes: Number(lk.value) });
     const lg = $('.s-login', m);
@@ -1814,6 +1868,7 @@ function openSettings() {
       if (md) md.scrollTop = top;
       if (mode === 'day') renderDay();
       renderWorkday();
+      if (wp === 'home') suggestNoPassword();
     };
     const hg = $('.s-hg', m);
     hg.value = String(c.homeGoal || 480);

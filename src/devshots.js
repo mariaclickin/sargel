@@ -1,5 +1,5 @@
 'use strict';
-/* Development only — scripted check of the end-of-day confetti. Not packaged. */
+/* Development only — scripted check of "open without a password on this computer". Not packaged. */
 const fs = require('fs');
 const path = require('path');
 
@@ -14,39 +14,75 @@ module.exports = async function devShots(ctx) {
     }
   };
   const js = (win, code) => win.webContents.executeJavaScript(`{ ${code} }`, true);
+  const unlocked = () => !!(ctx.vaults.personal && ctx.vaults.personal.unlocked);
+  const file = path.join(process.env.SARGEL_USER_DATA, 'unlock.bin');
 
   try {
     await wait(1800);
     const vdir = path.join(dir, 'vault');
     fs.rmSync(vdir, { recursive: true, force: true });
     await ctx.createVault('personal', vdir, 'test-pass-123', false);
-
-    // the celebration itself
-    ctx.celebrate();
-    await wait(900);
-    const w = ctx.confettiWin();
-    log(`confetti window: ${w ? `visible=${w.isVisible()} bounds=${JSON.stringify(w.getBounds())} focusable=${w.isFocusable()}` : 'none'}`);
-    log(`confetti loaded: ${w ? await js(w, 'typeof window.confetti') : '-'}`);
-    if (w) await snap(w, '01-confetti');
-    await wait(5500);
-    log(`after 6.4s the window is gone: ${!ctx.confettiWin()}`);
-
-    // settings: the checkbox (turning it on previews it)
     ctx.setExpanded(true, { explicit: true }, 'sidebar');
     await wait(700);
     const sb = ctx.sidebar();
+
+    // settings → security: the toggle, then the password prompt
     await js(sb, 'openSettings()');
-    await wait(700);
-    await js(sb, "document.querySelector('.s-confetti').closest('.sec').scrollIntoView()");
+    await wait(600);
+    await js(sb, "document.querySelector('.s-nopw').closest('.sec').scrollIntoView()");
     await wait(300);
-    log(`checkbox: ${await js(sb, "document.querySelector('.s-confetti').checked + ' · ' + document.querySelector('.s-confetti').closest('label').textContent.replace(/\\s+/g, ' ').trim()")}`);
-    await snap(sb, '02-settings');
-    await js(sb, "const el = document.querySelector('.s-confetti'); el.checked = false; el.onchange()");
-    await wait(400);
-    log(`off saved: ${ctx.cfg().get('confetti')}`);
-    await js(sb, "const el = document.querySelector('.s-confetti'); el.checked = true; el.onchange()");
+    await snap(sb, '01-settings-off');
+    await js(sb, "const el = document.querySelector('.s-nopw'); el.checked = true; el.onchange()");
+    await wait(500);
+    await js(sb, "document.querySelector('.np-pw').value = 'wrong-pass'; document.querySelector('.m-ok').click()");
     await wait(900);
-    log(`on again → preview shown: ${!!ctx.confettiWin()} · saved: ${ctx.cfg().get('confetti')}`);
+    log(`wrong password: ${await js(sb, "document.querySelector('.m-err').textContent")} · file=${fs.existsSync(file)}`);
+    await js(sb, "document.querySelector('.np-pw').value = 'test-pass-123'; document.querySelector('.m-ok').click()");
+    await wait(1400);
+    log(`right password: file=${fs.existsSync(file)} · config=${ctx.cfg().get('noPassword')} · plain text in file=${fs.readFileSync(file).includes('test-pass-123')}`);
+    log(`remembered = ${ctx.rememberedPassword() === 'test-pass-123'}`);
+    await js(sb, "document.querySelector('.s-nopw').closest('.sec').scrollIntoView()");
+    await wait(300);
+    await snap(sb, '02-settings-on');
+    await js(sb, 'closeModal()');
+
+    // automatic locks are skipped; the manual one still locks
+    ctx.autoLock();
+    await wait(300);
+    log(`after an automatic lock (screen lock / sleep): unlocked=${unlocked()}`);
+    ctx.lockAll();
+    await wait(300);
+    log(`after the lock button: unlocked=${unlocked()}`);
+    // next start: opens by itself
+    await ctx.autoUnlock();
+    await wait(800);
+    log(`at start: opened by itself=${unlocked()}`);
+
+    // switching to home offers it — here it is already on, so no question
+    await js(sb, "setMode('day')");
+    await wait(600);
+    await js(sb, "document.querySelector('[data-action=\"place\"]').click()");
+    await wait(900);
+    log(`home switch while already on → question shown: ${await js(sb, "!!document.querySelector('.m-yes')")}`);
+    await js(sb, "document.querySelector('[data-action=\"place\"]').click()");
+    await wait(600);
+
+    // turn it off → asks for the password again
+    await js(sb, 'openSettings()');
+    await wait(600);
+    await js(sb, "const el = document.querySelector('.s-nopw'); el.checked = false; el.onchange()");
+    await wait(1200);
+    log(`off: file=${fs.existsSync(file)} · config=${ctx.cfg().get('noPassword')}`);
+    await js(sb, 'closeModal()');
+
+    // with it off, switching to home asks
+    await js(sb, "document.querySelector('[data-action=\"place\"]').click()");
+    await wait(900);
+    log(`home switch while off → question shown: ${await js(sb, "!!document.querySelector('.m-yes')")}`);
+    await snap(sb, '03-home-suggestion');
+    await js(sb, 'closeModal()');
+    await js(sb, "document.querySelector('[data-action=\"place\"]').click()");
+    await wait(500);
     log('ok');
   } catch (e) {
     log(`error: ${e && e.stack}`);
