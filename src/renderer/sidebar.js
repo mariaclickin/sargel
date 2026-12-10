@@ -294,6 +294,7 @@ function mountMain() {
   panel.innerHTML = `
     <header class="top">
       <div class="brand">${LOGO}<span>הסרגל</span><span id="swdots" class="swdots"></span></div>
+      <button class="upd-chip hidden" id="upd" data-action="update" title="יש גרסה חדשה"><i></i><span></span></button>
       <button class="icon-btn" data-action="keyboard" title="מקלדת קיצורים">${icon('keyboard')}</button>
       <button class="icon-btn" data-action="pin" title="נעיצה — הסרגל יישאר פתוח">${icon('pin')}</button>
       <button class="icon-btn" data-action="lock" title="נעילה">${icon('lock')}</button>
@@ -689,12 +690,12 @@ async function renderDay() {
       ${wd.early ? `<p class="muted small day-note">${icon('sun')} הגעת ב-${clock(wd.arrival)} · <b class="acc">+${fmtMin(wd.early)} לפני ${clock(ws)}</b> נספר כשעות נוספות</p>` : ''}
       ${wd.late ? `<p class="muted small day-note">${icon('clock')} <b class="acc">+${fmtMin(wd.late)} אחרי ${clock(we)}</b> נספר כשעות נוספות</p>` : ''}`}
     <div class="sec-t">ציר היום</div>
-    <div class="tl">${runs.map(([a, b, ch]) => `<div class="tl-${ch === 'w' ? 'w' : ch === 'e' ? 'e' : ch === 'b' ? 'b' : ch === 'o' ? 'o' : 'n'}" style="width:${((b - a) / span) * 100}%" title="${ck(a)}–${ck(b)}"></div>`).join('')}
+    <div class="tl">${runs.map(([a, b, ch]) => `<div class="tl-${ch === 'w' ? 'w' : ch === 'm' ? 'm' : ch === 'e' ? 'e' : ch === 'b' ? 'b' : ch === 'o' ? 'o' : 'n'}" style="width:${((b - a) / span) * 100}%" title="${ck(a)}–${ck(b)}"></div>`).join('')}
       ${nowMin >= from && nowMin <= to ? `<div class="tl-now" style="left:${((nowMin - from) / span) * 100}%"></div>` : ''}</div>
     <div class="tl-axis">${ticks.map((m) => `<span style="left:${((m - from) / span) * 100}%">${ck(m)}</span>`).join('')}</div>
     <div class="tl-legend">${wd.place === 'home'
       ? '<span><i class="lg-w"></i>עבודה</span><span><i class="lg-n"></i>בלי פעילות</span><span><i class="lg-o"></i>מעקב כבוי</span>'
-      : `<span><i class="lg-w"></i>עבודה</span><span><i class="lg-e"></i>לפני ${clock(ws)}</span><span><i class="lg-b"></i>הפסקה (${s.breakMin}+ דק׳)</span><span><i class="lg-o"></i>לא נמדד</span>`}</div>
+      : `<span><i class="lg-w"></i>עבודה</span><span><i class="lg-e"></i>לפני ${clock(ws)}</span><span><i class="lg-b"></i>הפסקה (${s.breakMin}+ דק׳)</span><span><i class="lg-o"></i>לא נמדד</span>`}${line.includes('m') ? '<span><i class="lg-m"></i>פגישה / הקמה</span>' : ''}</div>
     <div class="kv"><span>${wd.place === 'home' ? 'התחלה ראשונה' : 'הגעה'}${wd.fixed && !wd.off ? ' <small class="acc">(תוקן ידנית)</small>' : ''}</span><b dir="ltr">${wd.arrival != null ? clock(wd.arrival) : '—'} <button class="icon-btn sm kv-edit" data-action="day-edit" data-date="${s.today.date}" title="תיקון היום">${icon('edit')}</button></b></div>
     ${wd.place === 'home'
       ? `<div class="kv"><span>סיום אחרון</span><b dir="ltr">${wd.leave != null ? clock(wd.leave) : '—'}</b></div>`
@@ -712,7 +713,42 @@ async function renderDay() {
     <div class="week2">${weekHTML}</div>
     ${avgs.length ? `<div class="wk-avg">${avgs.map(([label, v]) => `<div><span>${label}</span><b>${v != null ? fmtMin(v) : '—'}</b></div>`).join('')}</div>` : ''}
     <div class="wk-avg-n">${avgs.length ? (s.weekAvg.days ? `לפי ${s.weekAvg.days} ימי עבודה${s.weekOffset ? '' : ' (בלי היום)'} · ` : `${s.weekOffset ? 'אין ימי עבודה בשבוע הזה' : 'עוד אין יום עבודה שלם השבוע'} · `) : ''}לחיצה על יום = תיקון / חופש / מחלה</div>
-    <div class="tl-legend wk2-legend"><span><i class="lg-w"></i>עבודה</span><span><i class="lg-ot"></i>שעות נוספות</span><span><i class="lg-vac"></i>חופש</span><span><i class="lg-sick"></i>מחלה</span><span>✎ תוקן ידנית</span></div>`;
+    <div class="tl-legend wk2-legend"><span><i class="lg-w"></i>עבודה</span><span><i class="lg-ot"></i>שעות נוספות</span><span><i class="lg-vac"></i>חופש</span><span><i class="lg-sick"></i>מחלה</span><span>✎ תוקן ידנית</span></div>
+    <button class="rep-btn" data-action="report">${icon('file')} דוח שעות חודשי</button>`;
+}
+
+/* monthly hours report → Excel */
+function openReport() {
+  const now = new Date();
+  const months = [2, 1, 0].map((back) => {
+    const d = new Date(now.getFullYear(), now.getMonth() - back, 1);
+    return { key: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`, label: back ? d.toLocaleDateString('he-IL', { month: 'long' }) : `${d.toLocaleDateString('he-IL', { month: 'long' })} (עד היום)` };
+  });
+  // default: last month during the first days of a new month, otherwise this month
+  let month = now.getDate() <= 10 ? months[1].key : months[2].key;
+  showModal(`
+    <h3>${icon('file')} דוח שעות חודשי</h3>
+    <div class="seg rp-m">${months.map((x) => `<button data-m="${x.key}">${esc(x.label)}</button>`).join('')}</div>
+    <p class="muted small rp-sum">…</p>
+    <div class="m-actions"><span class="spacer"></span><button class="ghost m-cancel">ביטול</button><button class="primary m-ok">שמירה כאקסל</button></div>`, (m) => {
+    const draw = async () => {
+      $$('.rp-m button', m).forEach((b) => b.classList.toggle('on', b.dataset.m === month));
+      const r = await api.call('report:summary', { month });
+      if (!r.ok) { $('.rp-sum', m).textContent = errText(r); return; }
+      const x = r.summary;
+      $('.rp-sum', m).textContent = x.days
+        ? `${x.days} ימים (${x.office} משרד · ${x.home} בית · ${x.off} חופש/מחלה) · ${fmtMin(x.total)} שעות${x.overtime ? ` · +${fmtMin(x.overtime)} נוספות` : ''}`
+        : 'אין עדיין שעות בחודש הזה';
+    };
+    draw();
+    $('.rp-m', m).onclick = (e) => { const b = e.target.closest('[data-m]'); if (b) { month = b.dataset.m; draw(); } };
+    $('.m-cancel', m).onclick = closeModal;
+    $('.m-ok', m).onclick = async () => {
+      const r = await api.call('report:save', { month });
+      if (!r.ok) { toast(errText(r), 'warn'); return; }
+      if (r.saved) { closeModal(); toast('הדוח נשמר ונפתח'); }
+    };
+  });
 }
 
 /* fix a day / mark vacation or sick */
@@ -720,7 +756,7 @@ const TIME15 = Array.from({ length: 76 }, (_, i) => clock(300 + i * 15));
 async function openDayEdit(date) {
   const r = await api.call('activity:day', { date });
   if (!r.ok) { toast(errText(r), 'warn'); return; }
-  const { measured, fix, future } = r.day;
+  const { measured, fix, future, meets = [] } = r.day;
   const [y, mo, d] = date.split('-').map(Number);
   const dt = new Date(y, mo - 1, d);
   const st = { type: fix ? fix.type : (future ? 'vac' : 'work'), arrive: fix ? fix.arrive : '', leave: fix ? fix.leave : '', breaks: fix && fix.breaks != null ? String(fix.breaks) : '', note: fix ? fix.note || '' : '' };
@@ -742,6 +778,8 @@ async function openDayEdit(date) {
         <option value="">לפי המדידה (${fmtMin(measured.breakMinutes || 0)})</option>
         ${[0, 15, 30, 45, 60, 90, 120].map((m) => `<option value="${m}">${fmtMin(m)}</option>`).join('')}
       </select></div>
+      ${meets.length ? `<div class="lbl-t" style="margin:8px 0 4px">פגישות והקמות (נספרות כעבודה)</div>
+        ${meets.map((x) => `<div class="mrow" data-mid="${esc(x.id)}"><span>${esc(x.label)}</span><span class="muted" dir="ltr">${clock(x.from % 1440)}–${clock(x.to % 1440)}</span><button class="icon-btn sm m-del" title="הסרה — הזמן הזה יחזור להיות הפסקה">${icon('x')}</button></div>`).join('')}` : ''}
       <label class="lbl">הערה (רשות)<input class="de-n" dir="auto" placeholder="למשל: פגישה אצל לקוח"></label>
       <div class="de-prev"></div>
     </div>
@@ -770,6 +808,13 @@ async function openDayEdit(date) {
     $('.de-a', m).onchange = (e) => { st.arrive = e.target.value; draw(); };
     $('.de-l', m).onchange = (e) => { st.leave = e.target.value; draw(); };
     $('.m-cancel', m).onclick = closeModal;
+    $$('.m-del', m).forEach((b) => {
+      b.onclick = async () => {
+        const row = b.closest('.mrow');
+        const r2 = await api.call('meets:delete', { id: row.dataset.mid });
+        if (r2.ok) { row.hidden = true; renderDay(); }
+      };
+    });
     const reset = $('.m-reset', m);
     if (reset) reset.onclick = async () => { await api.call('activity:unfix', { date }); closeModal(); toast('חזר למדידה האוטומטית'); renderDay(); };
     $('.m-save', m).onclick = async () => {
@@ -787,8 +832,35 @@ async function openDayEdit(date) {
 }
 setInterval(() => { if (view === 'main' && mode === 'day' && S.ui.expanded) renderDay(); }, 60000);
 
+/* a new version — a small tag in the header, only when there is one */
+function renderUpdate() {
+  const el = $('#upd');
+  if (!el) return;
+  const u = S.update;
+  el.classList.toggle('hidden', !u);
+  if (u) $('span', el).textContent = u.version;
+}
+function openUpdate() {
+  const u = S.update;
+  if (!u) return;
+  const mac = S.platform === 'darwin';
+  showModal(`
+    <h3>✨ גרסה ${esc(u.version)} זמינה</h3>
+    ${mac
+    ? '<p class="muted small" style="margin:-4px 0 0">מורידים, פותחים וגוררים את Sargel ל-Applications (מחליפים את הקיימת). בפתיחה הראשונה: קליק ימני ← "פתח".</p>'
+    : `<p class="muted small" style="margin:-4px 0 0">${u.ready ? 'הגרסה כבר הורדה ותותקן לבד כשסוגרים את הסרגל. אפשר גם עכשיו — זה לוקח כמה שניות.' : 'הגרסה יורדת ברקע ותותקן לבד כשסוגרים את הסרגל.'}</p>`}
+    <div class="m-actions"><span class="spacer"></span><button class="ghost m-cancel">אחר כך</button>
+      ${mac && u.url ? '<button class="primary m-ok">הורדה למק</button>' : ''}
+      ${!mac && u.ready ? '<button class="primary m-ok">להתקין עכשיו</button>' : ''}</div>`, (m) => {
+    $('.m-cancel', m).onclick = closeModal;
+    const ok = $('.m-ok', m);
+    if (ok) ok.onclick = async () => { await api.call(mac ? 'update:download' : 'update:install'); closeModal(); };
+  });
+}
+
 function renderMain() {
   renderSwitchTabs('sidebar', S);
+  renderUpdate();
   $('[data-action="pin"]', panel).classList.toggle('on', !!S.ui.pinned);
   const hk = $('#hk');
   hk.textContent = S.hotkeyLabel || '';
@@ -1021,6 +1093,8 @@ async function onPanelClick(e) {
     case 'add-item': openItemEditor(null); break;
     case 'mode': setMode(a.dataset.mode); break;
     case 'day-edit': e.stopPropagation(); openDayEdit(a.dataset.date); break;
+    case 'report': openReport(); break;
+    case 'update': openUpdate(); break;
     case 'week': if (!a.disabled) { weekOffset = Math.max(0, Number(a.dataset.w) || 0); renderDay(); } break;
     case 'toggle-done': {
       e.stopPropagation();

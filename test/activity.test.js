@@ -4,7 +4,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { Activity, combine, stats, focusStreak, workday, workdayPlaces, dateKey } = require('../src/activity');
+const { Activity, combine, stats, focusStreak, workday, workdayPlaces, withMeetings, dateKey } = require('../src/activity');
 
 const lineOf = (parts) => {
   const a = '.'.repeat(1440).split('');
@@ -158,4 +158,28 @@ test('home day from 05:00: a shifted line reports clock times', () => {
   assert.strictEqual(d.arrival, H(19));
   assert.strictEqual(d.leave, H(1, 21));
   assert.strictEqual(d.sessions, 2);
+});
+
+test('a meeting away from the computer counts as work, not as a break', () => {
+  const H2 = (h, m = 0) => h * 60 + m;
+  const line = lineOf([[H2(9), H2(10), 'w'], [H2(10), H2(11, 15), 'b'], [H2(11, 15), H2(17), 'w']]);
+  const before = workday(line, 10, { ws: H2(9), we: H2(17) });
+  assert.strictEqual(before.breakMinutes, 75);
+  const { line: withM, minutes } = withMeetings(line, [{ from: H2(10), to: H2(11, 15) }]);
+  assert.strictEqual(minutes, 75);
+  const after = workday(withM, 10, { ws: H2(9), we: H2(17) });
+  assert.strictEqual(after.breakMinutes, 0);
+  assert.strictEqual(after.total, H2(8));
+  // at home only activity counts — the meeting adds its time
+  const home = workdayPlaces({ office: null, home: withM }, 10, { ws: H2(9), we: H2(17) });
+  assert.strictEqual(home.total, H2(8));
+});
+
+test('a meeting on a home day (from 05:00) lands at the right minutes, also after midnight', () => {
+  const shifted = '.'.repeat(1440);
+  const { line, minutes } = withMeetings(shifted, [{ from: 23 * 60, to: 25 * 60 }], 300); // 23:00 → 01:00 next day
+  assert.strictEqual(minutes, 120);
+  assert.strictEqual(line[23 * 60 - 300], 'm');
+  assert.strictEqual(line[25 * 60 - 300], '.');
+  assert.strictEqual(stats(line, 10).active, 120);
 });

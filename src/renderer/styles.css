@@ -503,6 +503,24 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent) !importa
 .tl-legend { display: flex; gap: 12px; font-size: 11px; color: var(--muted); margin: 4px 4px 10px; flex-wrap: wrap; }
 .tl-legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-inline-end: 4px; vertical-align: -1px; }
 .lg-w { background: #7F77DD; } .lg-b { background: #F2BE5C; } .lg-o { background: var(--panel-3); }
+/* meetings / setups — work away from the computer */
+.tl-m, .lg-m { background: repeating-linear-gradient(45deg, #7F77DD, #7F77DD 4px, #B9B3EE 4px, #B9B3EE 8px); }
+.mrow { display: flex; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+.mrow > span:first-child { flex: 1; }
+/* "what was that?" — answers in the corner popup */
+.ntf-choices { display: flex; gap: 5px; margin-top: 9px; flex-wrap: wrap; }
+.ntf-choices button { height: 28px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); font-size: 12px; font-weight: 650; cursor: pointer; }
+.ntf-choices button.pri { background: var(--accent-soft); color: var(--accent-text); border-color: transparent; }
+.ntf-choices button:hover { border-color: var(--accent); }
+.ntf.k-away { border-top-color: #7F77DD; }
+/* new version tag in the header */
+.upd-chip { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; border: 0; border-radius: 999px; background: var(--accent-soft); color: var(--accent-text); font-size: 11.5px; font-weight: 700; cursor: pointer; direction: ltr; flex: none; }
+.upd-chip i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); display: inline-block; }
+.upd-chip:hover { filter: brightness(.96); }
+/* monthly report — a thin, quiet button under the week */
+.rep-btn { display: flex; align-items: center; justify-content: center; gap: 5px; width: calc(100% - 8px); margin: 2px 4px 6px; height: 26px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--muted); font-size: 11.5px; cursor: pointer; }
+.rep-btn:hover { color: var(--accent-text); border-color: var(--accent); background: var(--accent-soft); }
+.rep-btn .ic { width: 13px; height: 13px; }
 .lg-n { background: var(--panel-2); box-shadow: inset 0 0 0 1px var(--line); }
 .kv { display: flex; justify-content: space-between; padding: 7px 4px; border-bottom: 1px solid var(--line); font-size: 13px; }
 .kv span { color: var(--muted); }

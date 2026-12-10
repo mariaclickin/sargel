@@ -13,7 +13,7 @@
   },
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/vault.test.js test/activity.test.js test/streaks.test.js",
+    "test": "node --test test/vault.test.js test/activity.test.js test/streaks.test.js test/report.test.js",
     "shots": "node scripts/shots.js",
     "dist": "electron-builder --publish never",
     "dist:win": "electron-builder --win --publish never",
