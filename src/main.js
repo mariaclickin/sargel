@@ -1,7 +1,7 @@
 'use strict';
 const {
   app, BrowserWindow, ipcMain, screen, globalShortcut, Tray, Menu,
-  clipboard, shell, dialog, nativeImage, nativeTheme, powerMonitor, safeStorage,
+  clipboard, shell, dialog, nativeImage, nativeTheme, powerMonitor, safeStorage, net,
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -10,7 +10,9 @@ const crypto = require('crypto');
 const { Vault, VaultError } = require('./vault');
 const { Config, DEFAULTS } = require('./config');
 const launcher = require('./launcher');
-const { Activity, combine, stats, focusStreak, workdayPlaces, dateKey } = require('./activity');
+const xlsx = require('./xlsx');
+const report = require('./report');
+const { Activity, combine, stats, focusStreak, workdayPlaces, withMeetings, dateKey } = require('./activity');
 const journal = require('./journal');
 
 if (process.env.SARGEL_USER_DATA) app.setPath('userData', process.env.SARGEL_USER_DATA);
@@ -648,6 +650,7 @@ function publicState() {
     vaults: { personal: info('personal'), team: info('team') },
     rememberTeam: !!(p && p.unlocked && p.data.settings.teamPassword),
     security: { noPassword: noPasswordOn(), canRemember: canRemember() },
+    update: updateInfo,
     data,
     ui: {
       expanded: state.expanded, pinned: state.pinned,
@@ -923,6 +926,7 @@ async function openVault(which, file, password, remember) {
 }
 
 async function unlockPersonal(password) {
+  setTimeout(flushPendingMeets, 0);
   const file = cfg.get('personalPath');
   if (!file) throw new VaultError('NOT_FOUND');
   const v = vaults.personal && vaults.personal.filePath === file ? vaults.personal : new Vault(file);
@@ -1586,6 +1590,7 @@ const dayTarget = () => (isHome() ? clamp(cfg.get('homeGoal'), 60, 720) : hm(cfg
 
 function activityTick() {
   if (!activity) return;
+  try { checkReturn(); } catch { /* never stops the tick */ }
   activity.s.lastAlive = Date.now();
   activity.sample({
     enabled: !!cfg.get('trackEnabled'),
@@ -1641,17 +1646,87 @@ function dayView(key) {
   }
   // a day worked only from home runs 05:00 → 05:00: work after midnight belongs to the evening before.
   // Its line is shifted — index 0 is 05:00, and `shift` tells the screen how to read the clock.
+  const meets = dayMeets(key);
   if (!byPlace.office.length && homeParts.length) {
-    const home = combine(homeParts.map(([l, n]) => l.slice(HOME_DAY_START) + (n || '.'.repeat(1440)).slice(0, HOME_DAY_START)));
-    return { line: home, office: null, home, water, shift: HOME_DAY_START };
+    const shifted = combine(homeParts.map(([l, n]) => l.slice(HOME_DAY_START) + (n || '.'.repeat(1440)).slice(0, HOME_DAY_START)));
+    const { line: home, minutes } = withMeetings(shifted, meets, HOME_DAY_START);
+    return { line: home, office: null, home, water, shift: HOME_DAY_START, meetMinutes: minutes };
+  }
+  // meetings count on the office line (or the home one when this day has no office computer)
+  let office = byPlace.office.length ? combine(byPlace.office) : null;
+  let home = byPlace.home.length ? combine(byPlace.home) : null;
+  let meetMinutes = 0;
+  if (meets.length) {
+    if (office) ({ line: office, minutes: meetMinutes } = withMeetings(office, meets));
+    else if (home) ({ line: home, minutes: meetMinutes } = withMeetings(home, meets));
   }
   return {
-    line: combine([...byPlace.office, ...byPlace.home]),
-    office: byPlace.office.length ? combine(byPlace.office) : null,
-    home: byPlace.home.length ? combine(byPlace.home) : null,
+    line: combine([office, home].filter(Boolean).length ? [office, home].filter(Boolean) : ['.'.repeat(1440)]),
+    office,
+    home,
     water,
     shift: 0,
+    meetMinutes,
   };
+}
+
+/* ───────── meetings / setups: work away from the computer (asked when coming back) ───────── */
+const MEET_KINDS = { meeting: 'פגישה', setup: 'הקמה', other: 'עבודה אחרת' };
+const AWAY_ASK_MIN = 20; // a quiet stretch this long (or longer) gets the question
+function dayMeets(key) {
+  const v = vaults.personal;
+  return v && v.unlocked ? v.data.meets.filter((m) => !m.deleted && m.date === key) : [];
+}
+let pendingMeets = []; // answered while the sargel was locked — saved at the next unlock
+function saveMeet(m) {
+  const v = vaults.personal;
+  if (!v || !v.unlocked) { pendingMeets.push(m); return; }
+  v.data.meets.push({ id: uid(), date: m.date, from: m.from, to: m.to, kind: MEET_KINDS[m.kind] ? m.kind : 'other', updatedAt: Date.now() });
+  queueSave('personal');
+}
+function flushPendingMeets() {
+  const list = pendingMeets;
+  pendingMeets = [];
+  for (const m of list) saveMeet(m);
+}
+function deleteMeet({ id }) {
+  const v = requireVault('personal');
+  const now = Date.now();
+  v.data.meets = v.data.meets.map((x) => (x.id === id ? { id, deleted: true, updatedAt: now } : x));
+  queueSave('personal');
+}
+/** the day a moment belongs to on this computer (05:00 → 05:00 at home) */
+const logicalKeyAt = (ts) => dateKey(new Date(isHome() ? ts - HOME_DAY_START * 60000 : ts));
+let lastActiveAt = 0;
+/** called with the activity tick: after a long quiet stretch, ask what it was */
+function checkReturn() {
+  if (!activity || !cfg.get('trackEnabled') || screenLocked) return;
+  const idle = powerMonitor.getSystemIdleTime();
+  if (idle >= 60) return;
+  const back = Date.now() - idle * 1000;
+  const prev = lastActiveAt;
+  lastActiveAt = back;
+  if (!prev) return;
+  const gap = Math.round((back - prev) / 60000);
+  if (gap < AWAY_ASK_MIN || gap > 6 * 60) return;
+  const key = logicalKeyAt(prev);
+  if (key !== logicalKeyAt(back)) return;
+  const day = new Date(isHome() ? prev - HOME_DAY_START * 60000 : prev);
+  if (!(cfg.get('workDays') || []).includes(day.getDay())) return;
+  const fix = getFix(key);
+  if (fix && (fix.type === 'vac' || fix.type === 'sick')) return;
+  const p = new Date(prev);
+  const from = p.getHours() * 60 + p.getMinutes();
+  const to = from + gap;
+  if (!isHome() && !(from < hm(cfg.get('workEnd')) && to > hm(cfg.get('workStart')))) return; // office: only around work hours
+  showToast({
+    kind: 'away',
+    title: `חזרת אחרי ${fmtH(gap)} בלי פעילות`,
+    body: `מ-${fmtH(from % 1440)} עד ${fmtH(to % 1440)} · מה זה היה?`,
+    choices: [['break', 'הפסקה'], ['meeting', 'פגישה'], ['setup', 'הקמה'], ['other', 'עבודה אחרת']],
+    away: { date: key, from, to },
+    ttl: 10 * 60 * 1000,
+  });
 }
 
 /** a home day starts at 05:00 — until then it is still yesterday there */
@@ -1785,6 +1860,58 @@ function activitySummary({ weekOffset = 0 } = {}) {
   };
 }
 
+/* ───────── monthly hours report (Excel) ───────── */
+/** month = 'YYYY-MM' → the days of that month up to today, as the report needs them */
+function monthData(month) {
+  if (!/^\d{4}-\d{2}$/.test(month || '')) throw new VaultError('BAD_INPUT');
+  const [y, m] = month.split('-').map(Number);
+  const breakMin = cfg.get('breakMinutes');
+  const ws = hm(cfg.get('workStart'));
+  const we = hm(cfg.get('workEnd'));
+  const target = dayTarget();
+  const workDays = cfg.get('workDays') || [];
+  const todayKey = logicalToday();
+  const days = [];
+  let workDaysInMonth = 0;
+  for (let d = 1; ; d++) {
+    const dt = new Date(y, m - 1, d);
+    if (dt.getMonth() !== m - 1) break;
+    if (workDays.includes(dt.getDay())) workDaysInMonth++;
+    const k = dateKey(dt);
+    if (k > todayKey) continue;
+    const dv = dayView(k);
+    const fix = getFix(k);
+    const wd = workdayPlaces(dv, breakMin, { ws, we, fix, nowMin: k === todayKey ? minuteIn(dv) : null, shift: dv.shift || 0 });
+    if (wd.off) wd.total = target;
+    if (!wd.total && !wd.off && !workDays.includes(dt.getDay())) continue; // a weekend with nothing
+    days.push({
+      date: k, dow: dt.getDay(), place: wd.place, fixed: !!fix && !wd.off, off: wd.off,
+      arrival: wd.arrival, leave: wd.leave, total: wd.total, meet: dv.meetMinutes || 0,
+      breaks: wd.place === 'home' ? null : wd.breakMinutes || 0, overtime: wd.overtime || 0,
+      focus: focusStreak(dv.line, breakMin).len || 0, note: fix && fix.note ? fix.note : '',
+    });
+  }
+  // TIME BLOCKS that started this month
+  const blocks = [];
+  const v = vaults.personal;
+  if (v && v.unlocked) {
+    const from = new Date(y, m - 1, 1).getTime();
+    const to = new Date(y, m, 1).getTime();
+    const by = new Map();
+    for (const sn of v.data.sessions) {
+      if (sn.deleted || !sn.start || sn.start < from || sn.start >= to) continue;
+      const min = Math.max(0, Math.round(((sn.end || Date.now()) - sn.start) / 60000));
+      const name = (liveBlock(v, sn.blockId) || {}).name || sn.name || 'בלי שם';
+      const x = by.get(name) || { name, minutes: 0, count: 0 };
+      x.minutes += min;
+      x.count++;
+      by.set(name, x);
+    }
+    blocks.push(...[...by.values()].filter((x) => x.minutes > 0));
+  }
+  return { month, days, blocks, target: workDaysInMonth * target };
+}
+
 /** details for the "fix this day" dialog */
 function dayForEdit({ date }) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '')) throw new VaultError('BAD_INPUT');
@@ -1794,7 +1921,8 @@ function dayForEdit({ date }) {
   const isToday = date === logicalToday();
   const dv = date <= logicalToday() ? dayView(date) : { line: '.'.repeat(1440) };
   const measured = workdayPlaces(dv, breakMin, { ws, we, nowMin: isToday ? minuteIn(dv) : null, shift: dv.shift || 0 });
-  return { day: { date, measured, fix: getFix(date), future: date > logicalToday() } };
+  const meets = dayMeets(date).sort((a, b) => a.from - b.from).map((m) => ({ id: m.id, from: m.from, to: m.to, label: MEET_KINDS[m.kind] || MEET_KINDS.other }));
+  return { day: { date, measured, fix: getFix(date), future: date > logicalToday(), meets } };
 }
 
 function remindersTick() {
@@ -2164,6 +2292,42 @@ function registerIpc() {
     broadcast();
   });
   handle('toast:close', () => { if (toastWin) toastWin.hide(); });
+  handle('away:answer', ({ kind, away }) => {
+    if (toastWin) toastWin.hide();
+    if (kind === 'break' || !away || !/^\d{4}-\d{2}-\d{2}$/.test(away.date || '')) return;
+    const from = Math.round(clamp(away.from, 0, 1439));
+    const to = Math.round(clamp(away.to, from + 1, from + 6 * 60));
+    saveMeet({ date: away.date, from, to, kind });
+    broadcast();
+  });
+  handle('meets:delete', (a) => { deleteMeet(a); broadcast(); });
+  handle('update:install', () => {
+    if (!updateInfo || !updateInfo.ready || !autoUpdaterRef) throw new VaultError('BAD_INPUT');
+    quitting = true;
+    autoUpdaterRef.quitAndInstall(true, true);
+  });
+  handle('update:download', () => {
+    if (!updateInfo || !updateInfo.url) throw new VaultError('BAD_INPUT');
+    return shell.openExternal(updateInfo.url);
+  });
+  handle('report:summary', ({ month }) => {
+    const d = monthData(month);
+    return { summary: report.summarize(d.days, d.target), title: report.monthTitle(month) };
+  });
+  handle('report:save', async ({ month }, e) => {
+    const d = monthData(month);
+    const win = BrowserWindow.fromWebContents(e.sender);
+    state.hold = true;
+    const r = await dialog.showSaveDialog(win, {
+      title: 'שמירת דוח שעות',
+      defaultPath: path.join(app.getPath('documents'), `שעות ${report.monthTitle(month)}.xlsx`),
+      filters: [{ name: 'Excel', extensions: ['xlsx'] }],
+    });
+    if (r.canceled || !r.filePath) return { saved: false };
+    fs.writeFileSync(r.filePath, xlsx.build(report.sheets(d)));
+    shell.openPath(r.filePath);
+    return { saved: true };
+  });
   handle('confetti:show', () => celebrate());
   handle('toast:test', ({ kind }) => {
     if (kind === 'water') showToast({ kind: 'water', title: 'זמן לכוס מים 💧', body: 'כך תיראה התזכורת', water: true });
@@ -2218,11 +2382,49 @@ function autoLockCheck() {
   if (anyOpen && !noPasswordOn() && powerMonitor.getSystemIdleTime() >= mins * 60) lockAll();
 }
 
+/*
+ * New version: a small tag in the sidebar header.
+ * Windows updates itself (electron-updater) — the tag says it is ready and installs on the next quit.
+ * The Mac app is not signed, so it cannot update itself — the tag links straight to the right .dmg.
+ */
+let updateInfo = null; // { version, url (Mac .dmg), ready (Windows: downloaded) }
+let autoUpdaterRef = null;
+/** '0.1.12' newer than '0.1.11' / '0.1.11-beta.2' */
+function isNewer(a, b) {
+  const parse = (x) => { const [core, pre] = String(x).split('-'); return { n: core.split('.').map(Number), pre: !!pre }; };
+  const A = parse(a);
+  const B = parse(b);
+  for (let i = 0; i < 3; i++) if ((A.n[i] || 0) !== (B.n[i] || 0)) return (A.n[i] || 0) > (B.n[i] || 0);
+  return !A.pre && B.pre;
+}
+async function checkLatest() {
+  try {
+    const res = await net.fetch('https://api.github.com/repos/mariaclickin/sargel/releases/latest', {
+      headers: { 'User-Agent': 'Sargel', Accept: 'application/vnd.github+json' },
+    });
+    if (!res.ok) return;
+    const j = await res.json();
+    const version = String(j.tag_name || '').replace(/^v/, '');
+    if (!version || !isNewer(version, app.getVersion())) return;
+    const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
+    const dmg = (j.assets || []).find((a) => a.name && a.name.endsWith(`mac-${arch}.dmg`));
+    updateInfo = { version, url: isMac && dmg ? dmg.browser_download_url : null, ready: !!(updateInfo && updateInfo.ready && updateInfo.version === version) };
+    broadcast();
+  } catch { /* offline — try again later */ }
+}
+
 function checkUpdates() {
   if (!app.isPackaged) return;
+  checkLatest();
+  setInterval(checkLatest, 6 * 60 * 60 * 1000);
   try {
     const { autoUpdater } = require('electron-updater');
-    autoUpdater.on('update-downloaded', () => notify('גרסה חדשה של הסרגל הורדה — היא תותקן ביציאה הבאה'));
+    autoUpdaterRef = autoUpdater;
+    if (isMac) autoUpdater.autoDownload = false; // an unsigned Mac app can't install it — the tag links to the .dmg instead
+    autoUpdater.on('update-downloaded', (info) => {
+      updateInfo = { version: (info && info.version) || (updateInfo && updateInfo.version) || '', url: null, ready: true };
+      broadcast();
+    });
     autoUpdater.checkForUpdates().catch(() => {});
     setInterval(() => autoUpdater.checkForUpdates().catch(() => {}), 6 * 60 * 60 * 1000);
   } catch { /* no updater in dev */ }
@@ -2274,6 +2476,7 @@ async function boot() {
       app, state, tstate, jstate, tracker: () => tracker, journal: () => journalWin, vaults, setExpanded, trk: { startBlock, toggleSub, addSub, blockToggleWithToast, saveLauncher, runLauncher }, createVault, openVault, unlockPersonal, lockAll, showSearch, showKeys, broadcast,
       sidebar: () => sidebar, search: () => searchWin, keys: () => keysWin,
       quick: () => quickWin, toastWin: () => toastWin, showQuick, showToast, activity: () => activity, activitySummary, cfg: () => cfg, celebrate, confettiWin: () => confettiWin, autoUnlock, rememberedPassword, autoLock,
+      setUpdate: (u) => { updateInfo = u; broadcast(); }, checkReturnAt: (prev) => { lastActiveAt = prev; checkReturn(); }, monthData, isNewer,
     });
   }
 }

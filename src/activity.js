@@ -117,7 +117,11 @@ class Activity {
 }
 
 /** combine the same day from several computers: work beats break beats off beats nothing */
-const RANK = { '.': 0, o: 1, b: 2, w: 3 };
+const RANK = { '.': 0, o: 1, b: 2, m: 3, w: 4 };
+/** 'w' worked at the computer, 'm' a meeting / setup away from it — both are work */
+const isWork = (ch) => ch === 'w' || ch === 'm';
+const firstWork = (line) => { for (let i = 0; i < line.length; i++) if (isWork(line[i])) return i; return -1; };
+const lastWork = (line) => { for (let i = line.length - 1; i >= 0; i--) if (isWork(line[i])) return i; return -1; };
 function combine(lines) {
   if (!lines.length) return '.'.repeat(DAY);
   const out = lines[0].split('');
@@ -128,9 +132,9 @@ function combine(lines) {
 }
 
 function stats(line, breakMin) {
-  const first = line.indexOf('w');
+  const first = firstWork(line);
   if (first < 0) return { active: 0, breaks: 0, breakMinutes: 0, arrival: null, leave: null, longest: 0, longestAt: null };
-  const last = line.lastIndexOf('w');
+  const last = lastWork(line);
   let active = 0;
   let breaks = 0;
   let bmin = 0;
@@ -138,9 +142,9 @@ function stats(line, breakMin) {
   let longestAt = null;
   let i = first;
   while (i <= last) {
-    if (line[i] === 'w') { active++; i++; continue; }
+    if (isWork(line[i])) { active++; i++; continue; }
     let j = i;
-    while (j <= last && line[j] !== 'w') j++;
+    while (j <= last && !isWork(line[j])) j++;
     const run = line.slice(i, j);
     const len = j - i;
     if (/^o+$/.test(run)) { /* tracking was off — not counted */ } else if (len >= breakMin) {
@@ -219,7 +223,7 @@ function sessions(line, breakMin) {
   let n = 0;
   let lastW = -1;
   for (let i = 0; i < line.length; i++) {
-    if (line[i] !== 'w') continue;
+    if (!isWork(line[i])) continue;
     if (lastW < 0 || i - lastW - 1 >= breakMin) n++;
     lastW = i;
   }
@@ -238,7 +242,7 @@ function workdayPlaces({ office, home }, breakMin, opts = {}) {
   // shift: the home line starts at that minute of the clock (a home day runs 05:00 → 05:00); nowMin is in the same frame
   const { fix = null, nowMin = null, shift = 0 } = opts;
   const clockOf = (i) => (i == null ? null : (i + shift) % DAY);
-  const worked = (l) => !!l && l.includes('w');
+  const worked = (l) => !!l && (l.includes('w') || l.includes('m'));
   const manual = fix && (fix.type === 'vac' || fix.type === 'sick' || fix.arrive || fix.leave);
   if (!worked(home) || manual) {
     const line = worked(office) ? office : (office || home || '.'.repeat(DAY));
@@ -275,4 +279,22 @@ function workdayPlaces({ office, home }, breakMin, opts = {}) {
   return { ...wd, total: wd.total + extra, place: 'mixed', homeMinutes: extra };
 }
 
-module.exports = { Activity, combine, stats, focusStreak, sessions, workday, workdayPlaces, dateKey, DAY };
+/**
+ * Mark meetings / setups (time worked away from the computer) on a day line: quiet minutes inside them become 'm'.
+ * meets = [{from, to}] in clock minutes; shift = the clock minute the line starts at (05:00 for a home day).
+ * Returns { line, minutes } — minutes = how many quiet minutes turned into work.
+ */
+function withMeetings(line, meets, shift = 0) {
+  if (!meets || !meets.length) return { line, minutes: 0 };
+  const a = line.split('');
+  let minutes = 0;
+  for (const mt of meets) {
+    for (let c = mt.from; c < mt.to; c++) {
+      const i = ((c - shift) % DAY + DAY) % DAY;
+      if (a[i] !== 'w' && a[i] !== 'm') { a[i] = 'm'; minutes++; }
+    }
+  }
+  return { line: a.join(''), minutes };
+}
+
+module.exports = { Activity, combine, stats, focusStreak, sessions, workday, workdayPlaces, withMeetings, isWork, dateKey, DAY };

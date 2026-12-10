@@ -74,7 +74,7 @@ function parseFile(text) {
 
 /** record lists that sync between computers (per-record, newest wins) */
 const LISTS = ['tabs', 'items', 'launchers', 'notes', 'days', 'sessions', 'tchecks', 'jobs', 'tstate', 'tblocks', 'tsubs', 'dayfix',
-  'books', 'readlog', 'workouts', 'courses', 'jdates', 'quotes', 'jset'];
+  'books', 'readlog', 'workouts', 'courses', 'jdates', 'quotes', 'jset', 'meets'];
 
 function emptyData() {
   const d = { schema: 1, settings: { updatedAt: 0 } };

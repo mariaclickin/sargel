@@ -1,7 +1,9 @@
 'use strict';
-/* Development only — scripted check of "open without a password on this computer". Not packaged. */
+/* Development only — scripted check of meetings (the "what was that?" question), the monthly report and the new-version tag. Not packaged. */
 const fs = require('fs');
 const path = require('path');
+const xlsx = require('./xlsx');
+const report = require('./report');
 
 module.exports = async function devShots(ctx) {
   const dir = process.env.SARGEL_SHOTS;
@@ -14,75 +16,73 @@ module.exports = async function devShots(ctx) {
     }
   };
   const js = (win, code) => win.webContents.executeJavaScript(`{ ${code} }`, true);
-  const unlocked = () => !!(ctx.vaults.personal && ctx.vaults.personal.unlocked);
-  const file = path.join(process.env.SARGEL_USER_DATA, 'unlock.bin');
+  const key = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
   try {
     await wait(1800);
     const vdir = path.join(dir, 'vault');
     fs.rmSync(vdir, { recursive: true, force: true });
     await ctx.createVault('personal', vdir, 'test-pass-123', false);
+    ctx.cfg().set({ workStart: '00:00', workEnd: '23:30', workDays: [0, 1, 2, 3, 4, 5, 6] }); // so the check runs at any hour
+
+    // today: work, then 75 minutes away, then back
+    const act = ctx.activity();
+    const now = new Date();
+    const nowMin = now.getHours() * 60 + now.getMinutes();
+    const a = '.'.repeat(1440).split('');
+    for (let i = Math.max(0, nowMin - 200); i < nowMin - 75; i++) a[i] = 'w';
+    for (let i = Math.max(0, nowMin - 75); i < nowMin; i++) a[i] = 'b';
+    act.day(key(now)).line = a.join('');
+    act.dirty = true;
+
+    // 1. coming back after 75 minutes → the question
+    ctx.checkReturnAt(Date.now() - 75 * 60000);
+    await wait(900);
+    const tw = ctx.toastWin();
+    await wait(800);
+    log(`question shown: ${tw.isVisible()} · ${await js(tw, "document.querySelector('.ntf').className + ' | ' + document.querySelector('.ntf').textContent.replace(/\\s+/g, ' ').trim()")}`);
+    await snap(tw, '01-question');
+    await js(tw, "document.querySelector('[data-c=\"meeting\"]').click()");
+    await wait(900);
+    const meets = ctx.vaults.personal.data.meets.filter((m) => !m.deleted);
+    log(`answered "meeting": saved=${meets.length} · ${meets[0] ? `${meets[0].from}–${meets[0].to} ${meets[0].kind}` : ''}`);
+
     ctx.setExpanded(true, { explicit: true }, 'sidebar');
     await wait(700);
     const sb = ctx.sidebar();
-
-    // settings → security: the toggle, then the password prompt
-    await js(sb, 'openSettings()');
-    await wait(600);
-    await js(sb, "document.querySelector('.s-nopw').closest('.sec').scrollIntoView()");
-    await wait(300);
-    await snap(sb, '01-settings-off');
-    await js(sb, "const el = document.querySelector('.s-nopw'); el.checked = true; el.onchange()");
-    await wait(500);
-    await js(sb, "document.querySelector('.np-pw').value = 'wrong-pass'; document.querySelector('.m-ok').click()");
-    await wait(900);
-    log(`wrong password: ${await js(sb, "document.querySelector('.m-err').textContent")} · file=${fs.existsSync(file)}`);
-    await js(sb, "document.querySelector('.np-pw').value = 'test-pass-123'; document.querySelector('.m-ok').click()");
-    await wait(1400);
-    log(`right password: file=${fs.existsSync(file)} · config=${ctx.cfg().get('noPassword')} · plain text in file=${fs.readFileSync(file).includes('test-pass-123')}`);
-    log(`remembered = ${ctx.rememberedPassword() === 'test-pass-123'}`);
-    await js(sb, "document.querySelector('.s-nopw').closest('.sec').scrollIntoView()");
-    await wait(300);
-    await snap(sb, '02-settings-on');
-    await js(sb, 'closeModal()');
-
-    // automatic locks are skipped; the manual one still locks
-    ctx.autoLock();
-    await wait(300);
-    log(`after an automatic lock (screen lock / sleep): unlocked=${unlocked()}`);
-    ctx.lockAll();
-    await wait(300);
-    log(`after the lock button: unlocked=${unlocked()}`);
-    // next start: opens by itself
-    await ctx.autoUnlock();
-    await wait(800);
-    log(`at start: opened by itself=${unlocked()}`);
-
-    // switching to home offers it — here it is already on, so no question
     await js(sb, "setMode('day')");
-    await wait(600);
-    await js(sb, "document.querySelector('[data-action=\"place\"]').click()");
-    await wait(900);
-    log(`home switch while already on → question shown: ${await js(sb, "!!document.querySelector('.m-yes')")}`);
-    await js(sb, "document.querySelector('[data-action=\"place\"]').click()");
-    await wait(600);
+    await wait(1000);
+    log(`timeline has a meeting part: ${await js(sb, "!!document.querySelector('.tl-m')")} · legend: ${await js(sb, "!!document.querySelector('.lg-m')")}`);
+    log(`tiles: ${await js(sb, "document.querySelector('.stats').innerText.replace(/\\s+/g, ' ')")}`);
+    await snap(sb, '02-day-with-meeting');
 
-    // turn it off → asks for the password again
-    await js(sb, 'openSettings()');
-    await wait(600);
-    await js(sb, "const el = document.querySelector('.s-nopw'); el.checked = false; el.onchange()");
+    // 2. monthly report: the thin button, the dialog, and the file
+    log(`report button: ${await js(sb, "document.querySelector('.rep-btn').innerText.trim()")}`);
+    await js(sb, "document.querySelector('.rep-btn').scrollIntoView()");
+    await wait(300);
+    await snap(sb, '03-report-button');
+    await js(sb, "document.querySelector('.rep-btn').click()");
     await wait(1200);
-    log(`off: file=${fs.existsSync(file)} · config=${ctx.cfg().get('noPassword')}`);
+    log(`report dialog: ${await js(sb, "document.querySelector('.modal').innerText.replace(/\\s+/g, ' ').trim()")}`);
+    await snap(sb, '04-report-dialog');
     await js(sb, 'closeModal()');
+    const month = key(now).slice(0, 7);
+    const data = ctx.monthData(month);
+    const out = path.join(dir, `report-${month}.xlsx`);
+    fs.writeFileSync(out, xlsx.build(report.sheets(data)));
+    log(`report file: ${fs.statSync(out).size} bytes · days=${data.days.length} · today meet=${(data.days.find((d) => d.date === key(now)) || {}).meet}`);
 
-    // with it off, switching to home asks
-    await js(sb, "document.querySelector('[data-action=\"place\"]').click()");
-    await wait(900);
-    log(`home switch while off → question shown: ${await js(sb, "!!document.querySelector('.m-yes')")}`);
-    await snap(sb, '03-home-suggestion');
+    // 3. new version tag
+    log(`isNewer 0.1.12>0.1.11 ${ctx.isNewer('0.1.12', '0.1.11')} · 0.1.11>0.1.11-beta.2 ${ctx.isNewer('0.1.11', '0.1.11-beta.2')} · 0.1.11>0.1.11 ${ctx.isNewer('0.1.11', '0.1.11')}`);
+    ctx.setUpdate({ version: '0.1.12', url: null, ready: true });
+    await wait(600);
+    await js(sb, "document.querySelector('.top').scrollIntoView()");
+    log(`tag: ${await js(sb, "document.querySelector('#upd').classList.contains('hidden') ? 'hidden' : document.querySelector('#upd').innerText.trim()")}`);
+    await js(sb, "document.querySelector('#upd').click()");
+    await wait(600);
+    log(`update dialog: ${await js(sb, "document.querySelector('.modal').innerText.replace(/\\s+/g, ' ').trim()")}`);
+    await snap(sb, '05-update');
     await js(sb, 'closeModal()');
-    await js(sb, "document.querySelector('[data-action=\"place\"]').click()");
-    await wait(500);
     log('ok');
   } catch (e) {
     log(`error: ${e && e.stack}`);
