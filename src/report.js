@@ -36,7 +36,7 @@ function summarize(days, target) {
  */
 function sheets({ month, who = '', days, blocks = [], target = 0 }) {
   const sum = summarize(days, target);
-  const head = ['תאריך', 'יום', 'מקום', 'הגעה', 'יציאה', 'שעות עבודה', 'מתוכן פגישות', 'הפסקות', 'שעות נוספות', 'רצף ריכוז', 'הערה'];
+  const head = ['תאריך', 'יום', 'מקום', 'הגעה', 'יציאה', 'שעות עבודה', 'מתוכן ישיבות', 'הפסקות', 'שעות נוספות', 'רצף ריכוז', 'הערה'];
   const rows = [
     [{ b: true, v: `דוח שעות · ${monthTitle(month)}${who ? ` · ${who}` : ''}` }],
     [],

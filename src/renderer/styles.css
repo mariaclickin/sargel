@@ -505,8 +505,13 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent) !importa
 .lg-w { background: #7F77DD; } .lg-b { background: #F2BE5C; } .lg-o { background: var(--panel-3); }
 /* meetings / setups — work away from the computer */
 .tl-m, .lg-m { background: repeating-linear-gradient(45deg, #7F77DD, #7F77DD 4px, #B9B3EE 4px, #B9B3EE 8px); }
-.mrow { display: flex; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
-.mrow > span:first-child { flex: 1; }
+.mrow { display: flex; align-items: center; gap: 6px; padding: 5px 0; border-bottom: 1px solid var(--line); font-size: 12.5px; }
+.mrow select { height: 30px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); padding: 0 4px; font-size: 12.5px; min-width: 0; }
+.mrow .mk { flex: 1; }
+.mrow .mf, .mrow .mt { width: 66px; flex: none; direction: ltr; }
+.mrow .m-del { margin-inline-start: auto; flex: none; }
+.m-add { width: 100%; margin: 8px 0 6px; height: 30px; border: 1px dashed var(--line); border-radius: 8px; background: none; font-size: 12.5px; font-weight: 600; color: var(--accent-text); cursor: pointer; }
+.m-add:hover { border-color: var(--accent); background: var(--accent-soft); }
 /* "what was that?" — answers in the corner popup */
 .ntf-choices { display: flex; gap: 5px; margin-top: 9px; flex-wrap: wrap; }
 .ntf-choices button { height: 28px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); font-size: 12px; font-weight: 650; cursor: pointer; }
