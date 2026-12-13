@@ -695,7 +695,7 @@ async function renderDay() {
     <div class="tl-axis">${ticks.map((m) => `<span style="left:${((m - from) / span) * 100}%">${ck(m)}</span>`).join('')}</div>
     <div class="tl-legend">${wd.place === 'home'
       ? '<span><i class="lg-w"></i>עבודה</span><span><i class="lg-n"></i>בלי פעילות</span><span><i class="lg-o"></i>מעקב כבוי</span>'
-      : `<span><i class="lg-w"></i>עבודה</span><span><i class="lg-e"></i>לפני ${clock(ws)}</span><span><i class="lg-b"></i>הפסקה (${s.breakMin}+ דק׳)</span><span><i class="lg-o"></i>לא נמדד</span>`}${line.includes('m') ? '<span><i class="lg-m"></i>פגישה / הקמה</span>' : ''}</div>
+      : `<span><i class="lg-w"></i>עבודה</span><span><i class="lg-e"></i>לפני ${clock(ws)}</span><span><i class="lg-b"></i>הפסקה (${s.breakMin}+ דק׳)</span><span><i class="lg-o"></i>לא נמדד</span>`}${line.includes('m') ? '<span><i class="lg-m"></i>ישיבה / הקמה</span>' : ''}</div>
     <div class="kv"><span>${wd.place === 'home' ? 'התחלה ראשונה' : 'הגעה'}${wd.fixed && !wd.off ? ' <small class="acc">(תוקן ידנית)</small>' : ''}</span><b dir="ltr">${wd.arrival != null ? clock(wd.arrival) : '—'} <button class="icon-btn sm kv-edit" data-action="day-edit" data-date="${s.today.date}" title="תיקון היום">${icon('edit')}</button></b></div>
     ${wd.place === 'home'
       ? `<div class="kv"><span>סיום אחרון</span><b dir="ltr">${wd.leave != null ? clock(wd.leave) : '—'}</b></div>`
@@ -756,7 +756,20 @@ const TIME15 = Array.from({ length: 76 }, (_, i) => clock(300 + i * 15));
 async function openDayEdit(date) {
   const r = await api.call('activity:day', { date });
   if (!r.ok) { toast(errText(r), 'warn'); return; }
-  const { measured, fix, future, meets = [] } = r.day;
+  const { measured, fix, future, meets = [], shift = 0, kinds = { meeting: 'ישיבה', setup: 'הקמה', other: 'עבודה אחרת' } } = r.day;
+  // meetings: edited here, saved with "שמירה". Times run from the start of this day (05:00 at home), in quarter hours.
+  const mStart = shift || 0;
+  const inDay = (x) => (x < mStart ? x + 1440 : x);
+  const mt = meets.map((x) => {
+    const from = inDay(x.from);
+    return { id: x.id, kind: x.kind || 'other', from, to: from + (x.to - x.from), orig: [x.kind || 'other', from, from + (x.to - x.from)].join('|') };
+  });
+  const mTimes = (sel, min, isEnd) => {
+    const list = Array.from({ length: isEnd ? 97 : 96 }, (_, i) => mStart + i * 15);
+    if (sel != null && !list.includes(sel)) list.push(sel);
+    list.sort((a, b) => a - b);
+    return list.map((x) => `<option value="${x}" ${x === sel ? 'selected' : ''} ${min != null && x <= min ? 'disabled' : ''}>${clock(x % 1440)}</option>`).join('');
+  };
   const [y, mo, d] = date.split('-').map(Number);
   const dt = new Date(y, mo - 1, d);
   const st = { type: fix ? fix.type : (future ? 'vac' : 'work'), arrive: fix ? fix.arrive : '', leave: fix ? fix.leave : '', breaks: fix && fix.breaks != null ? String(fix.breaks) : '', note: fix ? fix.note || '' : '' };
@@ -778,9 +791,10 @@ async function openDayEdit(date) {
         <option value="">לפי המדידה (${fmtMin(measured.breakMinutes || 0)})</option>
         ${[0, 15, 30, 45, 60, 90, 120].map((m) => `<option value="${m}">${fmtMin(m)}</option>`).join('')}
       </select></div>
-      ${meets.length ? `<div class="lbl-t" style="margin:8px 0 4px">פגישות והקמות (נספרות כעבודה)</div>
-        ${meets.map((x) => `<div class="mrow" data-mid="${esc(x.id)}"><span>${esc(x.label)}</span><span class="muted" dir="ltr">${clock(x.from % 1440)}–${clock(x.to % 1440)}</span><button class="icon-btn sm m-del" title="הסרה — הזמן הזה יחזור להיות הפסקה">${icon('x')}</button></div>`).join('')}` : ''}
-      <label class="lbl">הערה (רשות)<input class="de-n" dir="auto" placeholder="למשל: פגישה אצל לקוח"></label>
+      <div class="lbl-t" style="margin:10px 0 4px">ישיבות והקמות · נספרות כעבודה</div>
+      <div class="de-meets"></div>
+      <button class="m-add" type="button">＋ הוספת ישיבה</button>
+      <label class="lbl">הערה (רשות)<input class="de-n" dir="auto" placeholder="למשל: ישיבה אצל לקוח"></label>
       <div class="de-prev"></div>
     </div>
     <div class="de-off warn small"></div>
@@ -808,18 +822,53 @@ async function openDayEdit(date) {
     $('.de-a', m).onchange = (e) => { st.arrive = e.target.value; draw(); };
     $('.de-l', m).onchange = (e) => { st.leave = e.target.value; draw(); };
     $('.m-cancel', m).onclick = closeModal;
-    $$('.m-del', m).forEach((b) => {
-      b.onclick = async () => {
-        const row = b.closest('.mrow');
-        const r2 = await api.call('meets:delete', { id: row.dataset.mid });
-        if (r2.ok) { row.hidden = true; renderDay(); }
-      };
-    });
+    const drawMeets = () => {
+      $('.de-meets', m).innerHTML = mt.map((x, i) => (x.deleted ? '' : `<div class="mrow" data-i="${i}">
+        <select class="mk">${Object.entries(kinds).map(([k, l]) => `<option value="${k}" ${k === x.kind ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
+        <select class="mf">${mTimes(x.from)}</select><span class="muted">עד</span><select class="mt">${mTimes(x.to, x.from, true)}</select>
+        <button class="icon-btn sm m-del" type="button" title="הסרה — הזמן הזה יחזור להיות הפסקה">${icon('x')}</button></div>`)).join('');
+    };
+    drawMeets();
+    $('.de-meets', m).onchange = (e) => {
+      const row = e.target.closest('.mrow');
+      if (!row) return;
+      const x = mt[Number(row.dataset.i)];
+      const v = e.target.value;
+      if (e.target.classList.contains('mk')) x.kind = v;
+      else if (e.target.classList.contains('mf')) {
+        const len = x.to - x.from;
+        x.from = Number(v);
+        x.to = Math.min(x.from + Math.max(15, len), mStart + 1440); // moving the start keeps the length
+        drawMeets();
+      } else if (e.target.classList.contains('mt')) x.to = Number(v);
+    };
+    $('.de-meets', m).onclick = (e) => {
+      const b = e.target.closest('.m-del');
+      if (!b) return;
+      mt[Number(b.closest('.mrow').dataset.i)].deleted = true;
+      drawMeets();
+    };
+    $('.m-add', m).onclick = () => {
+      const last = mt.filter((x) => !x.deleted).pop();
+      const base = last ? last.to : Math.round(((measured.arrival != null ? measured.arrival : 540) + 60) / 15) * 15;
+      const from = Math.max(mStart, Math.min(base, mStart + 1440 - 60));
+      mt.push({ kind: 'meeting', from, to: from + 60 });
+      drawMeets();
+    };
+    const meetChanges = () => mt
+      .filter((x) => (x.id ? x.deleted || [x.kind, x.from, x.to].join('|') !== x.orig : !x.deleted))
+      .map((x) => (x.deleted ? { id: x.id, deleted: true } : { id: x.id, kind: x.kind, from: x.from, to: x.to }));
     const reset = $('.m-reset', m);
     if (reset) reset.onclick = async () => { await api.call('activity:unfix', { date }); closeModal(); toast('חזר למדידה האוטומטית'); renderDay(); };
     $('.m-save', m).onclick = async () => {
+      const mc = meetChanges();
+      if (mc.length) {
+        const rm = await api.call('meets:save', { date, items: mc });
+        if (!rm.ok) { toast(errText(rm), 'warn'); return; }
+      }
       if (st.type === 'work' && !st.arrive && !st.leave && $('.de-b', m).value === '' && !$('.de-n', m).value.trim()) {
         closeModal();
+        if (mc.length) { toast('הישיבות עודכנו'); renderDay(); }
         return;
       }
       const res = await api.call('activity:fix', { date, type: st.type, arrive: st.arrive, leave: st.leave, breaks: $('.de-b', m).value === '' ? null : Number($('.de-b', m).value), note: $('.de-n', m).value });

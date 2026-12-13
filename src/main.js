@@ -906,7 +906,7 @@ async function attachVault(which, v, password, remember) {
   watch(which);
   backupDaily(which);
   if (which === 'team') await setRememberedTeamPassword(remember ? password : null);
-  else { await migratePersonal(); await autoUnlockTeam(); syncActivityToVault(); fixRunning(); carryChecks(); seedQuotes(); }
+  else { await migratePersonal(); await autoUnlockTeam(); syncActivityToVault(); fixRunning(); carryChecks(); seedQuotes(); flushPendingMeets(); }
   broadcast();
 }
 
@@ -926,7 +926,6 @@ async function openVault(which, file, password, remember) {
 }
 
 async function unlockPersonal(password) {
-  setTimeout(flushPendingMeets, 0);
   const file = cfg.get('personalPath');
   if (!file) throw new VaultError('NOT_FOUND');
   const v = vaults.personal && vaults.personal.filePath === file ? vaults.personal : new Vault(file);
@@ -940,6 +939,7 @@ async function unlockPersonal(password) {
   fixRunning();
   carryChecks();
   seedQuotes();
+  flushPendingMeets();
   broadcast();
 }
 
@@ -1671,23 +1671,65 @@ function dayView(key) {
 }
 
 /* ───────── meetings / setups: work away from the computer (asked when coming back) ───────── */
-const MEET_KINDS = { meeting: 'פגישה', setup: 'הקמה', other: 'עבודה אחרת' };
+const MEET_KINDS = { meeting: 'ישיבה', setup: 'הקמה', other: 'עבודה אחרת' };
 const AWAY_ASK_MIN = 20; // a quiet stretch this long (or longer) gets the question
 function dayMeets(key) {
   const v = vaults.personal;
   return v && v.unlocked ? v.data.meets.filter((m) => !m.deleted && m.date === key) : [];
 }
-let pendingMeets = []; // answered while the sargel was locked — saved at the next unlock
+/** answers given while the sargel was locked wait on disk (in the activity file) until the next unlock */
+function pendingMeets() {
+  if (!activity) return [];
+  if (!Array.isArray(activity.s.pendingMeets)) activity.s.pendingMeets = [];
+  return activity.s.pendingMeets;
+}
 function saveMeet(m) {
+  const kind = MEET_KINDS[m.kind] ? m.kind : 'other';
   const v = vaults.personal;
-  if (!v || !v.unlocked) { pendingMeets.push(m); return; }
-  v.data.meets.push({ id: uid(), date: m.date, from: m.from, to: m.to, kind: MEET_KINDS[m.kind] ? m.kind : 'other', updatedAt: Date.now() });
+  if (!v || !v.unlocked) {
+    if (!activity) return;
+    pendingMeets().push({ date: m.date, from: m.from, to: m.to, kind });
+    activity.dirty = true;
+    activity.save();
+    return;
+  }
+  // the same stretch answered again (or a pending answer already saved) — keep one record
+  const same = v.data.meets.find((x) => !x.deleted && x.date === m.date && x.from === m.from && x.to === m.to);
+  if (same) { same.kind = kind; same.updatedAt = Date.now(); } else v.data.meets.push({ id: uid(), date: m.date, from: m.from, to: m.to, kind, updatedAt: Date.now() });
   queueSave('personal');
 }
+/** called once the personal vault is really open */
 function flushPendingMeets() {
-  const list = pendingMeets;
-  pendingMeets = [];
+  const v = vaults.personal;
+  if (!activity || !v || !v.unlocked) return;
+  const list = pendingMeets().slice();
+  if (!list.length) return;
   for (const m of list) saveMeet(m);
+  activity.s.pendingMeets = [];
+  activity.dirty = true;
+  activity.save();
+}
+/** the "fix this day" dialog: change, add or remove meetings of one day */
+function saveMeets({ date, items }) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '') || !Array.isArray(items) || items.length > 50) throw new VaultError('BAD_INPUT');
+  const v = requireVault('personal');
+  const now = Date.now();
+  for (const it of items) {
+    if (!it || typeof it !== 'object') continue;
+    const ex = it.id ? v.data.meets.find((x) => x.id === it.id && !x.deleted && x.date === date) : null;
+    if (it.id && !ex) continue;
+    if (it.deleted) {
+      if (ex) v.data.meets = v.data.meets.map((x) => (x === ex ? { id: ex.id, deleted: true, updatedAt: now } : x));
+      continue;
+    }
+    const from = Math.round(Number(it.from));
+    const to = Math.round(Number(it.to));
+    if (!Number.isFinite(from) || !Number.isFinite(to) || from < 0 || from >= 1440 + HOME_DAY_START || to <= from || to - from > 16 * 60) throw new VaultError('BAD_INPUT');
+    const kind = MEET_KINDS[it.kind] ? it.kind : 'other';
+    if (ex) Object.assign(ex, { from, to, kind, updatedAt: now });
+    else v.data.meets.push({ id: uid(), date, from, to, kind, updatedAt: now });
+  }
+  queueSave('personal');
 }
 function deleteMeet({ id }) {
   const v = requireVault('personal');
@@ -1723,7 +1765,7 @@ function checkReturn() {
     kind: 'away',
     title: `חזרת אחרי ${fmtH(gap)} בלי פעילות`,
     body: `מ-${fmtH(from % 1440)} עד ${fmtH(to % 1440)} · מה זה היה?`,
-    choices: [['break', 'הפסקה'], ['meeting', 'פגישה'], ['setup', 'הקמה'], ['other', 'עבודה אחרת']],
+    choices: [['break', 'הפסקה'], ['meeting', 'ישיבה'], ['setup', 'הקמה'], ['other', 'עבודה אחרת']],
     away: { date: key, from, to },
     ttl: 10 * 60 * 1000,
   });
@@ -1921,8 +1963,8 @@ function dayForEdit({ date }) {
   const isToday = date === logicalToday();
   const dv = date <= logicalToday() ? dayView(date) : { line: '.'.repeat(1440) };
   const measured = workdayPlaces(dv, breakMin, { ws, we, nowMin: isToday ? minuteIn(dv) : null, shift: dv.shift || 0 });
-  const meets = dayMeets(date).sort((a, b) => a.from - b.from).map((m) => ({ id: m.id, from: m.from, to: m.to, label: MEET_KINDS[m.kind] || MEET_KINDS.other }));
-  return { day: { date, measured, fix: getFix(date), future: date > logicalToday(), meets } };
+  const meets = dayMeets(date).sort((a, b) => a.from - b.from).map((m) => ({ id: m.id, from: m.from, to: m.to, kind: MEET_KINDS[m.kind] ? m.kind : 'other', label: MEET_KINDS[m.kind] || MEET_KINDS.other }));
+  return { day: { date, measured, fix: getFix(date), future: date > logicalToday(), meets, shift: dv.shift || 0, kinds: MEET_KINDS } };
 }
 
 function remindersTick() {
@@ -2301,6 +2343,7 @@ function registerIpc() {
     broadcast();
   });
   handle('meets:delete', (a) => { deleteMeet(a); broadcast(); });
+  handle('meets:save', (a) => { saveMeets(a || {}); broadcast(); });
   handle('update:install', () => {
     if (!updateInfo || !updateInfo.ready || !autoUpdaterRef) throw new VaultError('BAD_INPUT');
     quitting = true;

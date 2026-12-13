@@ -183,3 +183,11 @@ test('a meeting on a home day (from 05:00) lands at the right minutes, also afte
   assert.strictEqual(line[25 * 60 - 300], '.');
   assert.strictEqual(stats(line, 10).active, 120);
 });
+
+test('a home meeting edited in the day dialog (after-midnight times in the 05:00 frame) counts the same', () => {
+  const blank = '.'.repeat(1440);
+  const asked = withMeetings(blank, [{ from: 60, to: 120 }], 300); // answered at 01:00 — calendar minutes
+  const edited = withMeetings(blank, [{ from: 1500, to: 1560 }], 300); // the same hour, as the dialog saves it
+  assert.strictEqual(edited.minutes, 60);
+  assert.strictEqual(edited.line, asked.line);
+});
