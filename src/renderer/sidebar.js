@@ -303,11 +303,17 @@ function mountMain() {
     <div id="launch" class="launch"></div>
     <div id="workday" class="workday" data-action="mode" data-mode="day" title="פתיחת 'היום שלי'"></div>
     <div class="seg modes">
+      <button data-action="mode" data-mode="agenda">${icon('checklist')} סדר יום</button>
       <button data-action="mode" data-mode="items">${icon('stack')} פריטים</button>
       <button data-action="mode" data-mode="notes">${icon('note')} פתקים</button>
       <button data-action="mode" data-mode="day">${icon('clock')} היום שלי</button>
     </div>
-    <div class="view" id="v-items">
+    <div class="view hidden" id="v-agenda">
+      <div class="ag-sum"><div class="ag-t"><b id="ag-day"></b><span>סדר היום שלך</span></div><b class="ag-n" id="ag-n" dir="ltr"></b><button class="ag-crm" data-action="ag-paste" title="הדבקת הלו&quot;ז מה-CRM — טקסט או צילום מסך">📋 מה-CRM</button></div>
+      <input id="ag-q" class="ag-add" placeholder="＋ משימה חדשה… (Enter)" autocomplete="off" dir="auto">
+      <main id="agenda" class="list agenda"></main>
+    </div>
+    <div class="view hidden" id="v-items">
       <div class="searchbox">${icon('search')}<input id="q" placeholder="חיפוש בכל הסרגל…" autocomplete="off" spellcheck="false"><kbd id="hk"></kbd></div>
       <div id="banner"></div>
       <nav id="tabs" class="tabs"></nav>
@@ -370,6 +376,7 @@ function mountMain() {
     }
   });
 
+  bindAgenda();
   panel.addEventListener('click', onPanelClick);
   panel.addEventListener('dblclick', (e) => {
     const t = e.target.closest('.tab[data-id]');
@@ -387,8 +394,8 @@ function mountMain() {
 }
 
 /* ───────────── modes: items / notes / my day ───────────── */
-let mode = 'items';
-try { mode = localStorage.getItem('mode') || 'items'; } catch { /* ignore */ }
+let mode = 'agenda';
+try { mode = localStorage.getItem('mode') || 'agenda'; } catch { /* ignore */ }
 
 function setMode(m) {
   mode = m;
@@ -399,15 +406,237 @@ function setMode(m) {
 
 function renderMode() {
   $$('.modes button', panel).forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
-  for (const v of ['items', 'notes', 'day']) $(`#v-${v}`).classList.toggle('hidden', v !== mode);
+  for (const v of ['agenda', 'items', 'notes', 'day']) $(`#v-${v}`).classList.toggle('hidden', v !== mode);
   const foot = $('#foot');
-  foot.classList.toggle('hidden', mode === 'day');
+  foot.classList.toggle('hidden', mode === 'day' || mode === 'agenda');
   foot.innerHTML = mode === 'notes'
     ? `<button class="primary" data-action="add-note">${icon('plus')} פתק חדש</button>`
     : `<button class="primary" data-action="add-item">${icon('plus')} פריט חדש</button>`;
   if (mode === 'items') { renderTabs(); renderList(); }
   if (mode === 'notes') renderNotes();
+  if (mode === 'agenda') renderAgenda();
   if (mode === 'day') renderDay();
+}
+
+/* ───────────── "סדר יום": the day's tasks ─────────────
+   colour tab on the side: red = urgent, yellow = important, grey = regular (the default).
+   Red always on top, then yellow, then regular; inside each — your order (drag).
+   Unfinished tasks move to the next day by themselves ("מאתמול"). */
+const AG_NEXT = { '': 'r', r: 'y', y: '' };
+const AG_TITLE = { '': 'רגיל — לחיצה: דחוף', r: 'דחוף — לחיצה: חשוב', y: 'חשוב — לחיצה: רגיל' };
+const agOpen = new Set();
+let agDrag = null;
+const agTasks = () => (S.data.agenda && S.data.agenda.tasks) || [];
+const agById = (id) => agTasks().find((t) => t.id === id);
+const agSave = async (task) => { const r = await api.call('agenda:save', { task }); if (!r.ok) toast(errText(r), 'warn'); return r; };
+
+function renderAgenda() {
+  const box = $('#agenda');
+  if (!box || !S.data.agenda) return;
+  // typing a sub-task or a new title — don't redraw under the cursor; an empty sub-task field gets its focus back
+  const ae = document.activeElement;
+  if (box.contains(ae) && ae.tagName === 'INPUT' && ae.value.trim()) return;
+  const refocus = box.contains(ae) && ae.classList.contains('ag-subq') ? ae.closest('[data-aid]').dataset.aid : null;
+  const list = agTasks();
+  const [y, mo, d] = S.data.agenda.date.split('-').map(Number);
+  $('#ag-day').textContent = `${DOW[new Date(y, mo - 1, d).getDay()]} ${d}.${mo}`;
+  $('#ag-n').textContent = list.length ? `${list.filter((t) => t.done).length} / ${list.length}` : '';
+  if (!list.length) {
+    box.innerHTML = `<div class="ag-empty"><div>☀️</div><b>היום עוד ריק</b><p>כתבי משימה בשדה למעלה,<br>או הדביקי את הלו"ז מה-CRM.</p><button class="ag-crm" data-action="ag-paste">📋 הדבקה מה-CRM</button></div>`;
+    return;
+  }
+  box.innerHTML = list.map((t) => {
+    const subs = t.subs || [];
+    const sd = subs.filter((x) => x.done).length;
+    const open = agOpen.has(t.id);
+    const meta = [
+      subs.length ? `<span>${icon('check')} ${sd}/${subs.length} תתי-משימות</span>` : '',
+      t.age ? `<span class="ag-old">${icon('rotate')} ${t.age === 1 ? 'מאתמול' : `לפני ${t.age} ימים`}</span>` : '',
+    ].join('');
+    return `<div class="ag-card ${t.done ? 'done' : ''}" draggable="true" data-aid="${esc(t.id)}">
+      <button class="ag-tab ${t.p || ''}" data-ag="p" title="${AG_TITLE[t.p || '']}"><i></i></button>
+      <div class="ag-body"><div class="ag-title" dir="auto">${esc(t.title)}</div>${meta ? `<div class="ag-meta">${meta}</div>` : ''}</div>
+      <div class="ag-end">
+        <button class="ag-x" data-ag="x" title="מחיקה">${icon('x')}</button>
+        <button class="ag-chk ${t.done ? 'on' : ''}" data-ag="d" title="${t.done ? 'בוצע — לחיצה מחזירה' : 'סימון כבוצע'}">${t.done ? icon('check') : ''}</button>
+        <button class="ag-chev ${open ? 'open' : ''}" data-ag="o" title="תתי-משימות">${icon('chevL')}</button>
+      </div>
+    </div>${open ? `<div class="ag-subs" data-aid="${esc(t.id)}">
+      ${subs.map((x) => `<div class="ag-sub ${x.done ? 'done' : ''}" data-sid="${esc(x.id)}"><button class="ag-chk sm ${x.done ? 'on' : ''}" data-ag="sd">${x.done ? icon('check') : ''}</button><span dir="auto">${esc(x.title)}</span><button class="ag-x" data-ag="sx" title="מחיקה">${icon('x')}</button></div>`).join('')}
+      <input class="ag-subq" placeholder="＋ תת-משימה… (Enter)" dir="auto" autocomplete="off">
+    </div>` : ''}`;
+  }).join('');
+  if (refocus) { const i = $(`.ag-subs[data-aid="${CSS.escape(refocus)}"] .ag-subq`, box); if (i) i.focus(); }
+}
+
+function bindAgenda() {
+  const box = $('#agenda');
+  const q = $('#ag-q');
+  q.addEventListener('keydown', async (e) => {
+    if (e.key !== 'Enter' || !q.value.trim()) return;
+    const r = await agSave({ title: q.value.trim() });
+    if (r.ok) q.value = '';
+  });
+  box.addEventListener('click', async (e) => {
+    const el = e.target.closest('[data-ag]');
+    if (!el) return;
+    const card = el.closest('[data-aid]');
+    const t = card && agById(card.dataset.aid);
+    if (!t) return;
+    const subs = (t.subs || []).map((x) => ({ ...x }));
+    const sid = el.closest('[data-sid]')?.dataset.sid;
+    switch (el.dataset.ag) {
+      case 'p': await agSave({ id: t.id, p: AG_NEXT[t.p || ''] }); break;
+      case 'd': await agSave({ id: t.id, done: !t.done }); break;
+      case 'o':
+        if (agOpen.has(t.id)) agOpen.delete(t.id); else agOpen.add(t.id);
+        renderAgenda();
+        if (agOpen.has(t.id)) { const i = $(`.ag-subs[data-aid="${CSS.escape(t.id)}"] .ag-subq`, box); if (i && !subs.length) i.focus(); }
+        break;
+      case 'x': {
+        const r = await api.call('agenda:delete', { ids: [t.id] });
+        if (r.ok) toast('המשימה נמחקה');
+        break;
+      }
+      case 'sd': { const x = subs.find((s) => s.id === sid); if (x) { x.done = !x.done; await agSave({ id: t.id, subs }); } break; }
+      case 'sx': await agSave({ id: t.id, subs: subs.filter((s) => s.id !== sid) }); break;
+      default:
+    }
+  });
+  box.addEventListener('keydown', async (e) => {
+    const i = e.target.closest('.ag-subq');
+    if (!i || e.key !== 'Enter' || !i.value.trim()) return;
+    const t = agById(i.closest('[data-aid]').dataset.aid);
+    const title = i.value.trim();
+    i.value = '';
+    i.blur();
+    await agSave({ id: t.id, subs: [...(t.subs || []), { title, done: false }] });
+    const again = $(`.ag-subs[data-aid="${CSS.escape(t.id)}"] .ag-subq`, box);
+    if (again) again.focus();
+  });
+  // rename: double-click the title
+  box.addEventListener('dblclick', (e) => {
+    const el = e.target.closest('.ag-title');
+    if (!el) return;
+    const t = agById(el.closest('[data-aid]').dataset.aid);
+    const inp = document.createElement('input');
+    inp.className = 'ag-edit';
+    inp.value = t.title;
+    inp.dir = 'auto';
+    el.replaceWith(inp);
+    inp.focus();
+    inp.select();
+    let done = false;
+    const finish = async (save) => {
+      if (done) return;
+      done = true;
+      if (save && inp.value.trim() && inp.value.trim() !== t.title) await agSave({ id: t.id, title: inp.value.trim() });
+      else renderAgenda();
+    };
+    inp.onkeydown = (k) => { if (k.key === 'Enter') finish(true); if (k.key === 'Escape') finish(false); };
+    inp.onblur = () => finish(true);
+  });
+  // drag: dropped on a task → goes right above it and takes its colour
+  const marks = () => $$('.ag-card.drop', box).forEach((x) => x.classList.remove('drop'));
+  box.addEventListener('dragstart', (e) => {
+    const c = e.target.closest('.ag-card');
+    if (!c) return;
+    agDrag = c.dataset.aid;
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', agDrag);
+    setTimeout(() => c.classList.add('dragging'), 0);
+  });
+  box.addEventListener('dragend', () => { agDrag = null; marks(); $$('.ag-card.dragging', box).forEach((x) => x.classList.remove('dragging')); });
+  box.addEventListener('dragover', (e) => {
+    const c = e.target.closest('.ag-card');
+    if (!agDrag || !c || c.dataset.aid === agDrag) return;
+    e.preventDefault();
+    marks();
+    c.classList.add('drop');
+  });
+  box.addEventListener('drop', async (e) => {
+    const c = e.target.closest('.ag-card');
+    if (!agDrag || !c) return;
+    e.preventDefault();
+    const target = agById(c.dataset.aid);
+    const moving = agDrag;
+    agDrag = null;
+    marks();
+    const ids = agTasks().map((t) => t.id).filter((id) => id !== moving);
+    ids.splice(ids.indexOf(target.id), 0, moving);
+    await api.call('agenda:reorder', { ids, id: moving, p: target.p || '' });
+  });
+}
+
+/* paste the day's list from the CRM: text, or a screenshot (read here, on this computer) */
+function openAgendaPaste() {
+  let titles = [];
+  showModal(`
+    <h3>📋 הדבקה מה-CRM</h3>
+    <p class="muted small">מעתיקים את עמודת היום (טקסט) או מצלמים אותה, ולוחצים כאן <b>Ctrl+V</b>.</p>
+    <div class="ag-drop" tabindex="0"><span>הדביקי כאן — טקסט או צילום מסך</span></div>
+    <div class="ag-found"></div>
+    <div class="m-actions">
+      <span class="spacer"></span>
+      <button class="ghost m-cancel">ביטול</button>
+      <button class="primary m-ok" disabled>הוספה</button>
+    </div>`, (m) => {
+    const drop = $('.ag-drop', m);
+    const found = $('.ag-found', m);
+    const ok = $('.m-ok', m);
+    const have = new Set(agTasks().map((t) => t.title.replace(/(\.{2,}|…)$/, '').trim().toLowerCase()));
+    const draw = (from) => {
+      if (!titles.length) { found.innerHTML = `<p class="warn small">${from === 'img' ? 'לא זוהו כותרות בצילום. אפשר לנסות צילום חד יותר, או להדביק טקסט.' : 'לא נמצאו שורות להוספה.'}</p>`; ok.disabled = true; return; }
+      found.innerHTML = `<div class="muted small">זוהו ${titles.length} כותרות · אפשר לתקן או להוריד סימון</div>` + titles.map((t, i) => {
+        const dup = have.has(t.replace(/(\.{2,}|…)$/, '').trim().toLowerCase());
+        return `<label class="ag-row"><input type="checkbox" data-i="${i}" ${dup ? 'disabled' : 'checked'}><input type="text" class="ag-rt" data-i="${i}" value="${esc(t)}" dir="auto" ${dup ? 'disabled title="כבר ברשימה"' : ''}></label>`;
+      }).join('');
+      const count = () => { const n = $$('.ag-row input[type=checkbox]:checked', m).length; ok.disabled = !n; ok.textContent = n ? `הוספת ${n}` : 'הוספה'; };
+      found.onchange = count;
+      count();
+    };
+    drop.focus();
+    drop.addEventListener('paste', async (e) => {
+      e.preventDefault();
+      const items = [...(e.clipboardData.items || [])];
+      const img = items.find((x) => x.type.startsWith('image/'));
+      if (img) {
+        drop.innerHTML = '<span>קוראת את הצילום…</span>';
+        const buf = await img.getAsFile().arrayBuffer();
+        let bin = '';
+        const bytes = new Uint8Array(buf);
+        for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        const r = await api.call('agenda:ocr', { png: btoa(bin) });
+        drop.innerHTML = '<span>✓ הצילום נקרא · אפשר להדביק שוב</span>';
+        if (!r.ok) { toast(errText(r), 'warn'); return; }
+        titles = r.titles || [];
+        draw('img');
+        return;
+      }
+      titles = agParseText(e.clipboardData.getData('text/plain'));
+      drop.innerHTML = '<span>✓ הטקסט הודבק · אפשר להדביק שוב</span>';
+      draw('text');
+    });
+    $('.m-cancel', m).onclick = closeModal;
+    ok.onclick = async () => {
+      const pick = $$('.ag-row input[type=checkbox]:checked', m).map((c) => $(`.ag-rt[data-i="${c.dataset.i}"]`, m).value.trim()).filter(Boolean);
+      const r = await api.call('agenda:add', { titles: pick });
+      if (!r.ok) { toast(errText(r), 'warn'); return; }
+      closeModal();
+      toast(r.ids.length ? `נוספו ${r.ids.length} משימות` : 'כל המשימות כבר ברשימה');
+    };
+  });
+}
+
+/* same rules as src/agenda.js parseText: a CRM card copies as title + "נוצר …" + client + manager */
+function agParseText(text) {
+  const tidy = (s) => String(s || '').replace(/[\u200e\u200f\u202a-\u202e]/g, '').replace(/^[\s•·*\-–—○◯☐☑✓✔>|,.:;'"`]+/, '').replace(/\s+/g, ' ').trim().replace(/\s*[.,…]{2,}$/, '...').slice(0, 200);
+  const noise = [/^נוצר/, /^\d+[\s/.\-:]*\d*$/, /^יום\s+(ראשון|שני|שלישי|רביעי|חמישי|שישי|שבת)$/, /^(ראשון|שני|שלישי|רביעי|חמישי|שישי|שבת)$/, /^מנהל/, /מחלקה\s+אורגני/, /^מפריד$/];
+  const lines = String(text || '').split(/\r?\n/).map(tidy).filter(Boolean);
+  const created = lines.map((l, i) => (/^נוצר\s/.test(l) ? i : -1)).filter((i) => i > 0);
+  const out = created.length ? created.map((i) => lines[i - 1]) : lines.filter((l) => l.length > 1);
+  const seen = new Set();
+  return out.filter((l) => !noise.some((r) => r.test(l))).filter((l) => { const k = l.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; });
 }
 
 /* workday progress bar */
@@ -1141,6 +1370,7 @@ async function onPanelClick(e) {
     case 'edit-item': e.stopPropagation(); openItemEditor(item); break;
     case 'add-item': openItemEditor(null); break;
     case 'mode': setMode(a.dataset.mode); break;
+    case 'ag-paste': openAgendaPaste(); break;
     case 'day-edit': e.stopPropagation(); openDayEdit(a.dataset.date); break;
     case 'report': openReport(); break;
     case 'update': openUpdate(); break;

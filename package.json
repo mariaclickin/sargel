@@ -13,7 +13,7 @@
   },
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/vault.test.js test/activity.test.js test/streaks.test.js test/report.test.js",
+    "test": "node --test test/vault.test.js test/activity.test.js test/streaks.test.js test/report.test.js test/agenda.test.js",
     "shots": "node scripts/shots.js",
     "dist": "electron-builder --publish never",
     "dist:win": "electron-builder --win --publish never",
@@ -31,7 +31,11 @@
       "src/**/*",
       "!src/devshots.js",
       "assets/**/*",
-      "package.json"
+      "package.json",
+      "!node_modules/tesseract.js-core/*.wasm.js",
+      "!node_modules/tesseract.js-core/*-lstm.{js,wasm}",
+      "!node_modules/@tesseract.js-data/heb/4.0.0/**",
+      "!node_modules/tesseract.js/dist/**"
     ],
     "afterPack": "build/afterPack.js",
     "win": {
@@ -77,6 +81,21 @@
         "owner": "mariaclickin",
         "repo": "sargel"
       }
+    ],
+    "asarUnpack": [
+      "node_modules/tesseract.js/**",
+      "node_modules/tesseract.js-core/**",
+      "node_modules/@tesseract.js-data/heb/**",
+      "node_modules/bmp-js/**",
+      "node_modules/idb-keyval/**",
+      "node_modules/is-url/**",
+      "node_modules/node-fetch/**",
+      "node_modules/tr46/**",
+      "node_modules/webidl-conversions/**",
+      "node_modules/whatwg-url/**",
+      "node_modules/regenerator-runtime/**",
+      "node_modules/wasm-feature-detect/**",
+      "node_modules/zlibjs/**"
     ]
   },
   "devDependencies": {
@@ -85,6 +104,8 @@
     "electron-builder": "^26.18.0"
   },
   "dependencies": {
-    "electron-updater": "^6.8.11"
+    "@tesseract.js-data/heb": "^1.0.0",
+    "electron-updater": "^6.8.11",
+    "tesseract.js": "^7.0.0"
   }
 }

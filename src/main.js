@@ -14,6 +14,7 @@ const xlsx = require('./xlsx');
 const report = require('./report');
 const { Activity, combine, stats, focusStreak, workdayPlaces, withMeetings, dateKey } = require('./activity');
 const journal = require('./journal');
+const agenda = require('./agenda');
 
 if (process.env.SARGEL_USER_DATA) app.setPath('userData', process.env.SARGEL_USER_DATA);
 
@@ -616,6 +617,7 @@ function publicState() {
     ? p.data.launchers.filter((l) => !l.deleted).sort((a, b) => (a.order || 0) - (b.order || 0))
     : [];
   data.notes = p && p.unlocked ? p.data.notes.filter((n) => !n.deleted) : [];
+  data.agenda = p && p.unlocked ? agendaToday(p) : null;
   const tf = activity ? getFix(dateKey()) : null;
   data.todayOff = tf && (tf.type === 'vac' || tf.type === 'sick') ? tf.type : null;
   data.tracker = p && p.unlocked ? {
@@ -906,7 +908,7 @@ async function attachVault(which, v, password, remember) {
   watch(which);
   backupDaily(which);
   if (which === 'team') await setRememberedTeamPassword(remember ? password : null);
-  else { await migratePersonal(); await autoUnlockTeam(); syncActivityToVault(); fixRunning(); carryChecks(); seedQuotes(); flushPendingMeets(); }
+  else { await migratePersonal(); await autoUnlockTeam(); syncActivityToVault(); fixRunning(); carryChecks(); carryAgenda(); seedQuotes(); flushPendingMeets(); }
   broadcast();
 }
 
@@ -938,6 +940,7 @@ async function unlockPersonal(password) {
   syncActivityToVault();
   fixRunning();
   carryChecks();
+  carryAgenda();
   seedQuotes();
   flushPendingMeets();
   broadcast();
@@ -1134,6 +1137,140 @@ function deleteNote({ id }) {
   const now = Date.now();
   v.data.notes = v.data.notes.map((x) => (x.id === id ? { id, deleted: true, updatedAt: now } : x));
   queueSave('personal');
+}
+
+/* ───────── "סדר יום": the day's tasks (first tab of the sidebar) — personal vault ───────── */
+const cleanSubs = (subs) => (Array.isArray(subs) ? subs.slice(0, 50).map((s) => ({
+  id: typeof s.id === 'string' && s.id ? s.id.slice(0, 64) : uid(),
+  title: agenda.tidy(s.title),
+  done: !!s.done,
+})).filter((s) => s.title) : []);
+
+/** today's open + done tasks for the screen */
+function agendaToday(v) {
+  const today = logicalToday();
+  const list = v.data.agenda.filter((t) => !t.deleted && t.date === today)
+    .map((t) => ({ ...t, age: t.since && t.since < today ? agenda.daysBetween(t.since, today) : 0 }));
+  return { date: today, tasks: agenda.sortTasks(list) };
+}
+
+/** unfinished tasks from earlier days move to today */
+function carryAgenda() {
+  const v = vaults.personal;
+  if (!v || !v.unlocked) return 0;
+  const moved = agenda.carry(v.data.agenda, logicalToday());
+  if (moved) queueSave('personal');
+  return moved;
+}
+
+/** add or change one task (title, colour, done, sub-tasks) */
+function saveAgenda({ task: t }) {
+  const v = requireVault('personal');
+  if (!t || typeof t !== 'object') throw new VaultError('BAD_INPUT');
+  const now = Date.now();
+  const id = typeof t.id === 'string' && t.id ? t.id.slice(0, 64) : uid();
+  const idx = v.data.agenda.findIndex((x) => x.id === id);
+  const prev = idx >= 0 && !v.data.agenda[idx].deleted ? v.data.agenda[idx] : null;
+  const title = agenda.tidy(t.title != null ? t.title : prev && prev.title);
+  if (!title) throw new VaultError('BAD_INPUT');
+  const today = logicalToday();
+  const clean = {
+    id,
+    date: prev ? prev.date : today,
+    since: prev ? prev.since || prev.date : today,
+    title,
+    p: agenda.PRIORITIES.has(t.p) ? t.p : (prev ? prev.p || '' : ''),
+    done: t.done != null ? !!t.done : !!(prev && prev.done),
+    subs: t.subs ? cleanSubs(t.subs) : (prev ? prev.subs || [] : []),
+    createdAt: prev ? prev.createdAt || now : now,
+    updatedAt: now,
+  };
+  // a new task goes to the end of the list (regular tasks sit at the bottom)
+  clean.order = prev && typeof prev.order === 'number' ? prev.order
+    : Math.max(0, ...v.data.agenda.filter((x) => !x.deleted && x.date === clean.date).map((x) => (x.order || 0) + 1));
+  if (typeof t.order === 'number' && Number.isFinite(t.order)) clean.order = t.order;
+  if (idx >= 0) v.data.agenda[idx] = clean; else v.data.agenda.push(clean);
+  queueSave('personal');
+  return { id };
+}
+
+/** a pasted list: several titles at once; ones already on today's list are skipped */
+function addAgenda({ titles }) {
+  const v = requireVault('personal');
+  if (!Array.isArray(titles)) throw new VaultError('BAD_INPUT');
+  const today = logicalToday();
+  const have = new Set(v.data.agenda.filter((x) => !x.deleted && x.date === today).map((x) => agenda.key(x.title)));
+  const now = Date.now();
+  let order = Math.max(0, ...v.data.agenda.filter((x) => !x.deleted && x.date === today).map((x) => (x.order || 0) + 1));
+  const ids = [];
+  for (const raw of titles.slice(0, 100)) {
+    const title = agenda.tidy(raw);
+    const k = agenda.key(title);
+    if (!title || have.has(k)) continue;
+    have.add(k);
+    const id = uid();
+    v.data.agenda.push({ id, date: today, since: today, title, p: '', done: false, subs: [], order: order++, createdAt: now, updatedAt: now });
+    ids.push(id);
+  }
+  if (ids.length) queueSave('personal');
+  return { ids };
+}
+
+function deleteAgenda({ ids }) {
+  const v = requireVault('personal');
+  const del = new Set((Array.isArray(ids) ? ids : [ids]).filter((x) => typeof x === 'string'));
+  const now = Date.now();
+  v.data.agenda = v.data.agenda.map((x) => (del.has(x.id) ? { id: x.id, deleted: true, updatedAt: now } : x));
+  queueSave('personal');
+}
+
+/** drag & drop: today's ids in their new order, and the colour the dragged one took */
+function reorderAgenda({ ids, id, p }) {
+  const v = requireVault('personal');
+  if (!Array.isArray(ids)) throw new VaultError('BAD_INPUT');
+  const now = Date.now();
+  ids.slice(0, 500).forEach((tid, i) => {
+    const t = v.data.agenda.find((x) => x.id === tid && !x.deleted);
+    if (!t) return;
+    if (t.order !== i) { t.order = i; t.updatedAt = now; }
+    if (tid === id && agenda.PRIORITIES.has(p) && (t.p || '') !== p) { t.p = p; t.updatedAt = now; }
+  });
+  queueSave('personal');
+}
+
+/* reading task titles from a pasted screenshot — Hebrew, on this computer, no internet */
+let ocrWorker = null;
+let ocrIdle = null;
+async function readScreenshot({ png }) {
+  if (typeof png !== 'string' || png.length > 20 * 1024 * 1024) throw new VaultError('BAD_INPUT');
+  const src = nativeImage.createFromBuffer(Buffer.from(png, 'base64'));
+  if (src.isEmpty()) throw new VaultError('BAD_INPUT');
+  // bigger, black on white: small grey-on-colour CRM cards read much better this way
+  let { width } = src.getSize();
+  const k = width < 900 ? 2 : 1;
+  const img = k > 1 ? src.resize({ width: width * k, quality: 'best' }) : src;
+  const bmp = img.toBitmap();
+  for (let i = 0; i < bmp.length; i += 4) {
+    const y = 0.114 * bmp[i] + 0.587 * bmp[i + 1] + 0.299 * bmp[i + 2];
+    bmp[i] = bmp[i + 1] = bmp[i + 2] = y < 150 ? 0 : 255;
+  }
+  const clean = nativeImage.createFromBitmap(bmp, img.getSize()).toPNG();
+  if (!ocrWorker) {
+    const { createWorker } = require('tesseract.js');
+    // the engine runs in a worker thread, which can't read inside app.asar — its files are unpacked next to it
+    const out = (p) => p.replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
+    const langPath = out(path.join(path.dirname(require.resolve('@tesseract.js-data/heb/package.json')), '4.0.0_best_int'));
+    const workerPath = out(path.join(path.dirname(require.resolve('tesseract.js/package.json')), 'src', 'worker-script', 'node', 'index.js'));
+    ocrWorker = createWorker('heb', 1, { langPath, workerPath, cacheMethod: 'none', gzip: true });
+    ocrWorker.catch(() => { ocrWorker = null; });
+  }
+  clearTimeout(ocrIdle);
+  const w = await ocrWorker;
+  const { data } = await w.recognize(clean, {}, { blocks: true });
+  // the reader is heavy — let it go after a few quiet minutes
+  ocrIdle = setTimeout(() => { const p = ocrWorker; ocrWorker = null; if (p) p.then((x) => x.terminate()).catch(() => {}); }, 3 * 60 * 1000);
+  const lines = (data.blocks || []).flatMap((b) => b.paragraphs.flatMap((p) => p.lines)).map((l) => ({ text: l.text, confidence: l.confidence }));
+  return { titles: agenda.parseOcr(lines) };
 }
 
 /* ───────── journal tab: books, workouts, learning, dates, quotes ───────── */
@@ -1967,9 +2104,14 @@ function dayForEdit({ date }) {
   return { day: { date, measured, fix: getFix(date), future: date > logicalToday(), meets, shift: dv.shift || 0, kinds: MEET_KINDS } };
 }
 
+let agendaDay = '';
 function remindersTick() {
   if (!activity || !cfg) return;
   carryChecks();
+  // a new day: unfinished tasks move over, and the list on screen starts the new day
+  const aday = logicalToday();
+  if (carryAgenda() || (agendaDay && aday !== agendaDay)) broadcast();
+  agendaDay = aday;
   dateReminders();
   const now = new Date();
   const day = logicalNow(); // at home, 01:00 still belongs to yesterday's day
@@ -2310,6 +2452,11 @@ function registerIpc() {
   handle('activity:fix', (a) => saveDayFix(a));
   handle('activity:unfix', (a) => clearDayFix(a));
   handle('notes:reorder', (a) => reorderNotes(a));
+  handle('agenda:save', (a) => { const r = saveAgenda(a || {}); broadcast(); return r; });
+  handle('agenda:add', (a) => { const r = addAgenda(a || {}); broadcast(); return r; });
+  handle('agenda:delete', (a) => { deleteAgenda(a || {}); broadcast(); });
+  handle('agenda:reorder', (a) => { reorderAgenda(a || {}); broadcast(); });
+  handle('agenda:ocr', (a) => readScreenshot(a || {}));
   handle('activity:water', ({ delta }) => {
     const n = activity.addWater(dateKey(), delta > 0 ? 1 : -1);
     activity.save();
@@ -2519,7 +2666,7 @@ async function boot() {
       app, state, tstate, jstate, tracker: () => tracker, journal: () => journalWin, vaults, setExpanded, trk: { startBlock, toggleSub, addSub, blockToggleWithToast, saveLauncher, runLauncher }, createVault, openVault, unlockPersonal, lockAll, showSearch, showKeys, broadcast,
       sidebar: () => sidebar, search: () => searchWin, keys: () => keysWin,
       quick: () => quickWin, toastWin: () => toastWin, showQuick, showToast, activity: () => activity, activitySummary, cfg: () => cfg, celebrate, confettiWin: () => confettiWin, autoUnlock, rememberedPassword, autoLock,
-      setUpdate: (u) => { updateInfo = u; broadcast(); }, checkReturnAt: (prev) => { lastActiveAt = prev; checkReturn(); }, monthData, isNewer,
+      setUpdate: (u) => { updateInfo = u; broadcast(); }, checkReturnAt: (prev) => { lastActiveAt = prev; checkReturn(); }, monthData, isNewer, carryAgenda,
     });
   }
 }
