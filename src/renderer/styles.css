@@ -424,7 +424,8 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent) !importa
 /* ─────────────── views: items / notes / my day ─────────────── */
 .view { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .seg.modes { margin: 0 14px 10px; }
-.seg.modes button { height: 32px; font-size: 12.5px; }
+.seg.modes button { height: 32px; font-size: 12.5px; padding: 0 6px; gap: 4px; }
+.seg.modes button .ic { width: 14px; height: 14px; }
 .foot.hidden { display: none; }
 
 /* workday bar */
@@ -882,3 +883,65 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent) !importa
 .spot-foot { display: flex; gap: 16px; padding: 9px 16px; border-top: 1px solid var(--line); font-size: 11.5px; color: var(--muted); background: var(--panel-2); }
 .spot-foot span { display: inline-flex; gap: 5px; align-items: center; }
 .spot .empty { padding: 26px; }
+
+/* ───────── "סדר יום": the day's tasks ───────── */
+#v-agenda { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+#v-agenda.hidden { display: none; }
+.ag-sum { margin: 0 14px 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; display: flex; align-items: center; gap: 10px; }
+.ag-t { flex: 1; min-width: 0; line-height: 1.25; }
+.ag-t b { display: block; font-size: 14px; }
+.ag-t span { font-size: 11.5px; color: var(--muted); }
+.ag-n { font-size: 19px; color: var(--accent-text); white-space: nowrap; }
+.ag-crm { height: 28px; padding: 0 10px; border-radius: 8px; border: 0; background: var(--accent-soft); color: var(--accent-text); font-size: 11.5px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.ag-crm:hover { filter: brightness(.97); }
+.ag-add { margin: 0 14px 8px; height: 36px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 0 12px; font-size: 13px; outline: none; color: var(--text); }
+.ag-add:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.list.agenda { padding: 2px 14px 12px; }
+.ag-empty { text-align: center; color: var(--muted); padding: 44px 12px 20px; }
+.ag-empty > div { font-size: 32px; margin-bottom: 4px; }
+.ag-empty b { display: block; color: var(--text); font-size: 14.5px; margin-bottom: 4px; }
+.ag-empty p { font-size: 12.5px; line-height: 1.6; margin: 0 0 14px; }
+.ag-card { display: flex; align-items: stretch; background: var(--panel); border-radius: 10px; margin-bottom: 7px; box-shadow: 0 1px 3px rgba(30, 20, 80, .08); overflow: hidden; position: relative; }
+.ag-card.dragging { opacity: .4; }
+.ag-card.drop { box-shadow: 0 -3px 0 var(--accent), 0 1px 3px rgba(30, 20, 80, .08); }
+.ag-card.done .ag-title { text-decoration: line-through; color: var(--faint); }
+.ag-card.done .ag-tab i { opacity: .45; }
+/* the colour tab: a thin stripe, with a wider click area */
+.ag-tab { width: 16px; flex: none; border: 0; padding: 0; background: transparent; cursor: pointer; display: flex; justify-content: flex-start; }
+.ag-tab i { width: 7px; height: 100%; background: var(--panel-3); transition: width .12s; }
+.ag-tab:hover i { width: 10px; }
+.ag-tab.r i { background: #EF5B5B; }
+.ag-tab.y i { background: #F5A623; }
+.ag-body { flex: 1; min-width: 0; padding: 9px 4px 9px 8px; cursor: grab; }
+.ag-title { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ag-edit { width: 100%; height: 26px; border: 1px solid var(--accent); border-radius: 7px; padding: 0 7px; font-size: 13px; background: var(--panel); color: var(--text); outline: none; }
+.ag-meta { display: flex; gap: 10px; font-size: 11px; color: var(--faint); margin-top: 3px; }
+.ag-meta span { display: inline-flex; align-items: center; gap: 3px; }
+.ag-meta .ic { width: 11px; height: 11px; }
+.ag-meta .ag-old { color: #C07A00; }
+.ag-end { display: flex; align-items: center; gap: 4px; padding: 0 8px 0 6px; }
+.ag-chk { width: 19px; height: 19px; border-radius: 50%; border: 2px solid var(--line); background: transparent; padding: 0; display: grid; place-items: center; cursor: pointer; color: #fff; flex: none; }
+.ag-chk:hover { border-color: var(--accent); }
+.ag-chk.on { background: var(--accent); border-color: var(--accent); }
+.ag-chk .ic { width: 11px; height: 11px; }
+.ag-chk.sm { width: 15px; height: 15px; }
+.ag-chk.sm .ic { width: 9px; height: 9px; }
+.ag-chev, .ag-x { width: 20px; height: 22px; border: 0; background: transparent; padding: 0; display: grid; place-items: center; cursor: pointer; color: var(--faint); border-radius: 6px; }
+.ag-chev .ic, .ag-x .ic { width: 13px; height: 13px; }
+.ag-chev.open { transform: rotate(-90deg); color: var(--accent-text); }
+.ag-x { opacity: 0; }
+.ag-card:hover .ag-x, .ag-sub:hover .ag-x { opacity: 1; }
+.ag-x:hover { color: #E5484D; }
+.ag-subs { background: var(--panel); margin: -9px 0 7px; padding: 6px 26px 8px 10px; border-radius: 0 0 10px 10px; box-shadow: 0 1px 3px rgba(30, 20, 80, .08); }
+.ag-sub { display: flex; align-items: center; gap: 7px; font-size: 12.5px; padding: 3px 0; }
+.ag-sub span { flex: 1; min-width: 0; }
+.ag-sub.done span { text-decoration: line-through; color: var(--faint); }
+.ag-subq { width: 100%; height: 28px; margin-top: 4px; border: 1px dashed var(--line); border-radius: 8px; padding: 0 8px; font-size: 12px; background: transparent; color: var(--text); outline: none; }
+.ag-subq:focus { border-style: solid; border-color: var(--accent); }
+/* paste from the CRM */
+.ag-drop { border: 1.5px dashed var(--accent); border-radius: 12px; background: var(--accent-soft); height: 64px; display: grid; place-items: center; font-size: 13px; color: var(--accent-text); font-weight: 600; outline: none; margin: 8px 0; }
+.ag-drop:focus { box-shadow: 0 0 0 3px var(--accent-soft); }
+.ag-found { max-height: 300px; overflow: auto; }
+.ag-row { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
+.ag-row input[type=text] { flex: 1; height: 30px; border: 1px solid var(--line); border-radius: 8px; padding: 0 8px; font-size: 12.5px; background: var(--panel-2); color: var(--text); }
+.ag-row input[type=text]:disabled { opacity: .5; }
